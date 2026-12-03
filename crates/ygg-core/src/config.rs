@@ -7,11 +7,24 @@ pub struct Config {
     pub fps_idle: u32,
     /// Milliseconds the perch takes to ease toward a new rect; 0 snaps.
     pub ease_ms: u32,
+    /// Seconds without an event before Thinking or MemoryRead shows as Idle.
+    pub stale_thinking_s: u32,
+    /// Seconds without an event before ToolExec shows as Idle.
+    pub stale_tool_s: u32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { pad: 96, offset_y: 0, lanes: Vec::new(), fps_active: 60, fps_idle: 30, ease_ms: 150 }
+        Config {
+            pad: 96,
+            offset_y: 0,
+            lanes: Vec::new(),
+            fps_active: 60,
+            fps_idle: 30,
+            ease_ms: 150,
+            stale_thinking_s: 180,
+            stale_tool_s: 600,
+        }
     }
 }
 
@@ -43,14 +56,21 @@ impl Config {
         if let Some(v) = t.get("offset_y").and_then(int) {
             c.offset_y = v;
         }
-        if let Some(v) = t.get("fps_active").and_then(int).and_then(|v| u32::try_from(v).ok()) {
+        let uint = |k: &str| t.get(k).and_then(int).and_then(|v| u32::try_from(v).ok());
+        if let Some(v) = uint("fps_active") {
             c.fps_active = v;
         }
-        if let Some(v) = t.get("fps_idle").and_then(int).and_then(|v| u32::try_from(v).ok()) {
+        if let Some(v) = uint("fps_idle") {
             c.fps_idle = v;
         }
-        if let Some(v) = t.get("ease_ms").and_then(int).and_then(|v| u32::try_from(v).ok()) {
+        if let Some(v) = uint("ease_ms") {
             c.ease_ms = v;
+        }
+        if let Some(v) = uint("stale_thinking_s") {
+            c.stale_thinking_s = v;
+        }
+        if let Some(v) = uint("stale_tool_s") {
+            c.stale_tool_s = v;
         }
         if let Some(v) = t.get("lanes").and_then(lanes) {
             c.lanes = v;
@@ -72,6 +92,16 @@ mod tests {
         assert_eq!(c.fps_active, 60);
         assert_eq!(c.fps_idle, 30);
         assert_eq!(c.ease_ms, 150);
+        assert_eq!(c.stale_thinking_s, 180);
+        assert_eq!(c.stale_tool_s, 600);
+    }
+
+    #[test]
+    fn config_stale_timeouts() {
+        let c = Config::from_toml("stale_thinking_s = 60\nstale_tool_s = 1200\n");
+        assert_eq!((c.stale_thinking_s, c.stale_tool_s), (60, 1200));
+        let bad = Config::from_toml("stale_thinking_s = -1\nstale_tool_s = \"x\"\n");
+        assert_eq!((bad.stale_thinking_s, bad.stale_tool_s), (180, 600));
     }
 
     #[test]

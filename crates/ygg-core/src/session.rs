@@ -35,6 +35,8 @@ pub struct Cue {
 const DECAY: Duration = Duration::from_secs(3);
 const REPEAT: Duration = Duration::from_secs(90);
 const MAX_SUMMONS: u32 = 3;
+/// A session with no event for this long is forgotten.
+const PRUNE_AFTER: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Debug, Clone, Copy)]
 enum Pending {
@@ -65,9 +67,22 @@ impl Session {
     }
 }
 
-#[derive(Default)]
 pub struct SessionStore {
     sessions: HashMap<String, Session>,
+    /// Thinking or MemoryRead with no event for this long shows as Idle.
+    stale_thinking: Duration,
+    /// ToolExec with no event for this long shows as Idle.
+    stale_tool: Duration,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        let c = crate::config::Config::default();
+        SessionStore::new(
+            Duration::from_secs(c.stale_thinking_s.into()),
+            Duration::from_secs(c.stale_tool_s.into()),
+        )
+    }
 }
 
 fn bind(pid: u32, windows: &[WindowRef], proc_root: &Path) -> Option<Binding> {
@@ -81,6 +96,13 @@ fn bind(pid: u32, windows: &[WindowRef], proc_root: &Path) -> Option<Binding> {
 }
 
 impl SessionStore {
+    /// An active state with no event for `stale_thinking` (Thinking,
+    /// MemoryRead) or `stale_tool` (ToolExec) decays to Idle: an interrupted
+    /// agent sends no `Stop`.
+    pub fn new(stale_thinking: Duration, stale_tool: Duration) -> SessionStore {
+        SessionStore { sessions: HashMap::new(), stale_thinking, stale_tool }
+    }
+
     pub fn apply(&mut self, ev: Event, windows: &[WindowRef], proc_root: &Path, now: Instant) {
         if ev.event == EventKind::SessionEnd {
             self.sessions.remove(&ev.session);
@@ -96,29 +118,33 @@ impl SessionStore {
         s.kind = ev.event;
         s.actor = ev.actor;
         s.at = now;
-        // Any event cancels a running cue schedule; attention/waiting start a new one.
-        s.pending = match ev.event {
-            EventKind::Attention => Pending::Summons { fired: 0, next: now },
-            EventKind::Waiting => Pending::Peek,
+        // Any event cancels a running cue schedule; attention/waiting start a
+        // new one. A repeated attention (PermissionRequest, then its
+        // Notification) keeps a schedule that is already running.
+        s.pending = match (ev.event, s.pending) {
+            (EventKind::Attention, p @ Pending::Summons { .. }) => p,
+            (EventKind::Attention, _) => Pending::Summons { fired: 0, next: now },
+            (EventKind::Waiting, _) => Pending::Peek,
             _ => Pending::None,
         };
-        let stale = match &s.binding {
-            None => true,
-            Some(b) => !windows.iter().any(|w| w.address == b.address),
-        };
-        if stale {
-            if let Some(pid) = ev.pid {
-                s.binding = bind(pid, windows, proc_root);
-            } else {
-                s.binding = None;
-            }
+        let current_ws = s
+            .binding
+            .as_ref()
+            .and_then(|b| windows.iter().find(|w| w.address == b.address))
+            .map(|w| w.workspace);
+        match (s.binding.as_mut(), current_ws) {
+            // Still bound: the window may have moved to another workspace.
+            (Some(b), Some(ws)) => b.workspace = ws,
+            _ => s.binding = ev.pid.and_then(|pid| bind(pid, windows, proc_root)),
         }
     }
 
+    /// The window is gone: unbind its sessions and cancel their cues.
     pub fn window_closed(&mut self, address: &str) {
         for s in self.sessions.values_mut() {
             if s.binding.as_ref().is_some_and(|b| b.address == address) {
                 s.binding = None;
+                s.pending = Pending::None;
             }
         }
     }
@@ -133,10 +159,13 @@ impl SessionStore {
         let Some(s) = best else {
             return PerchView { state: EventKind::Idle, lead: None, since: now };
         };
+        let age = now.duration_since(s.at);
         let (state, since) = match s.kind {
-            EventKind::Complete | EventKind::Error if now.duration_since(s.at) >= DECAY => {
-                (EventKind::Idle, s.at + DECAY)
+            EventKind::Complete | EventKind::Error if age >= DECAY => (EventKind::Idle, s.at + DECAY),
+            EventKind::Thinking | EventKind::MemoryRead if age >= self.stale_thinking => {
+                (EventKind::Idle, s.at + self.stale_thinking)
             }
+            EventKind::ToolExec if age >= self.stale_tool => (EventKind::Idle, s.at + self.stale_tool),
             EventKind::Waiting => (EventKind::Idle, s.at),
             k => (k, s.at),
         };
@@ -149,6 +178,7 @@ impl SessionStore {
     }
 
     pub fn due_cues(&mut self, focused: Option<&str>, _visible_workspace: i64, now: Instant) -> Vec<Cue> {
+        self.sessions.retain(|_, s| now.duration_since(s.at) < PRUNE_AFTER);
         let mut cues = Vec::new();
         for (name, s) in self.sessions.iter_mut() {
             let is_focused = s.focused(focused);
@@ -379,13 +409,95 @@ mod tests {
     }
 
     #[test]
-    fn new_attention_restarts_schedule() {
+    fn attention_while_summons_pending_keeps_schedule() {
+        // PermissionRequest, then the permission_prompt Notification ~6 s later.
         let t0 = Instant::now();
         let (mut s, p, w) = bound(EventKind::Attention, t0);
-        assert_eq!(s.due_cues(None, 1, t0).len(), 1);
+        let f = Some("0xb");
+        assert_eq!(s.due_cues(f, 1, t0).len(), 1);
+        s.apply(ev("s", EventKind::Attention, None), &w, p.path(), secs(t0, 6_000));
+        assert!(s.due_cues(f, 1, secs(t0, 6_000)).is_empty());
+        assert!(s.due_cues(f, 1, secs(t0, 89_000)).is_empty());
+        assert_eq!(s.due_cues(f, 1, secs(t0, 90_000)).len(), 1);
+    }
+
+    #[test]
+    fn attention_after_consumed_rearms() {
+        let t0 = Instant::now();
+        let (mut s, p, w) = bound(EventKind::Attention, t0);
+        assert!(s.due_cues(Some("0xa"), 2, t0).is_empty(), "focused: consumed");
         s.apply(ev("s", EventKind::Attention, None), &w, p.path(), secs(t0, 50_000));
-        assert_eq!(s.due_cues(None, 1, secs(t0, 50_000)).len(), 1);
-        assert_eq!(s.due_cues(None, 1, secs(t0, 140_000)).len(), 1);
+        let c = s.due_cues(Some("0xb"), 1, secs(t0, 50_000));
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(2) }]);
+    }
+
+    #[test]
+    fn closewindow_cancels_pending_summons() {
+        let t0 = Instant::now();
+        let (mut s, _p, _w) = bound(EventKind::Attention, t0);
+        assert_eq!(s.due_cues(Some("0xb"), 1, t0).len(), 1);
+        s.window_closed("0xa");
+        assert!(s.due_cues(Some("0xb"), 1, secs(t0, 90_000)).is_empty());
+        assert!(s.due_cues(Some("0xb"), 1, secs(t0, 180_000)).is_empty());
+    }
+
+    #[test]
+    fn bound_workspace_refreshes_on_event() {
+        let t0 = Instant::now();
+        let (mut s, p, _w) = bound(EventKind::Thinking, t0);
+        // The window moved to workspace 5; the next event refreshes the cache.
+        let moved = vec![win("0xa", 100, 5, 0)];
+        s.apply(ev("s", EventKind::Attention, None), &moved, p.path(), secs(t0, 10));
+        let c = s.due_cues(Some("0xb"), 1, secs(t0, 10));
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(5) }]);
+    }
+
+    #[test]
+    fn thinking_goes_stale_after_180s() {
+        let t0 = Instant::now();
+        for k in [EventKind::Thinking, EventKind::MemoryRead] {
+            let (s, _p, _w) = bound(k, t0);
+            assert_eq!(s.perch_view(Some("0xa"), secs(t0, 179_000)).state, k);
+            let v = s.perch_view(Some("0xa"), secs(t0, 181_000));
+            assert_eq!(v.state, EventKind::Idle, "{k:?}");
+            assert_eq!(v.since, secs(t0, 180_000), "since is the decay moment");
+        }
+    }
+
+    #[test]
+    fn tool_exec_goes_stale_after_600s() {
+        let t0 = Instant::now();
+        let (s, _p, _w) = bound(EventKind::ToolExec, t0);
+        assert_eq!(s.perch_view(Some("0xa"), secs(t0, 599_000)).state, EventKind::ToolExec);
+        let v = s.perch_view(Some("0xa"), secs(t0, 601_000));
+        assert_eq!(v.state, EventKind::Idle);
+        assert_eq!(v.since, secs(t0, 600_000));
+    }
+
+    #[test]
+    fn stale_timeouts_come_from_the_store() {
+        let t0 = Instant::now();
+        let p = proc_with(&[(300, 100)]);
+        let w = vec![win("0xa", 100, 1, 0)];
+        let mut s = SessionStore::new(Duration::from_secs(10), Duration::from_secs(20));
+        s.apply(ev("s", EventKind::Thinking, Some(300)), &w, p.path(), t0);
+        assert_eq!(s.perch_view(Some("0xa"), secs(t0, 11_000)).state, EventKind::Idle);
+        s.apply(ev("s", EventKind::ToolExec, None), &w, p.path(), t0);
+        assert_eq!(s.perch_view(Some("0xa"), secs(t0, 19_000)).state, EventKind::ToolExec);
+        assert_eq!(s.perch_view(Some("0xa"), secs(t0, 21_000)).state, EventKind::Idle);
+    }
+
+    #[test]
+    fn stale_sessions_pruned_after_24h() {
+        let t0 = Instant::now();
+        let day = 24 * 3600 * 1000;
+        // Attention never decays on its own, so only pruning clears it.
+        let (mut s, _p, _w) = bound(EventKind::Attention, t0);
+        s.due_cues(Some("0xa"), 2, secs(t0, day - 1_000));
+        assert_eq!(s.sessions.len(), 1, "kept just under 24 h");
+        s.due_cues(Some("0xa"), 2, secs(t0, day + 1_000));
+        assert!(s.sessions.is_empty());
+        assert_eq!(s.perch_view(Some("0xa"), secs(t0, day + 1_000)).state, EventKind::Idle);
     }
 
     #[test]

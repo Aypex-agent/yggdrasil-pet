@@ -211,8 +211,12 @@ fn main() -> glib::ExitCode {
         let perch = Perch::new(app);
         let config = load_config();
         perch.set_config(&config, debug);
+        let store = SessionStore::new(
+            Duration::from_secs(config.stale_thinking_s.into()),
+            Duration::from_secs(config.stale_tool_s.into()),
+        );
         let state = Rc::new(RefCell::new(App {
-            store: SessionStore::default(),
+            store,
             config,
             palette: theme::load(),
             tracker: TrackerState::default(),

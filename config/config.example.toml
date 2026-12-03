@@ -1,7 +1,9 @@
 # yggdrasil-pet configuration. Every key is optional; values shown are defaults.
 
-# Height of the overlay band above the terminal's top edge, in pixels
-# (56 headroom for the ravens + 40 for the branch).
+# Height of the overlay band, in pixels. The band sits inside the terminal's
+# top padding, so this must match the top value of Ghostty's
+# `window-padding-y`. The branch is the bottom 40 px; the rest is headroom
+# for the ravens.
 pad = 96
 
 # Vertical nudge of the band, in pixels (negative moves it up).
@@ -15,7 +17,13 @@ fps_idle = 30
 # (0 = snap instantly).
 ease_ms = 150
 
-# Horizontal lanes the ravens may walk, as [start, end] pixel pairs along the
-# branch. Empty means use the whole width. To tune: run `yggd --debug` to draw
-# the lanes, edit them here, and restart.
+# Seconds without an event before a thinking or memory-reading agent, or one
+# running a tool, is shown as idle (an interrupted agent sends no stop event).
+stale_thinking_s = 180
+stale_tool_s = 600
+
+# Flight lanes: [start, end] x-ranges, in monitor pixels, of the gaps in the
+# bar that the ravens may fly UP through. Empty means no flight into the bar;
+# the ravens then fly only inside the headroom. To tune: run `yggd --debug` to
+# draw the lanes, edit them here, and restart.
 lanes = []

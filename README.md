@@ -48,18 +48,20 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `pad` | `96` | Height of the overlay band above the terminal, px. |
+| `pad` | `96` | Height of the overlay band, px; the band is inside the terminal's top padding and must match Ghostty's `window-padding-y` top value. The branch is the bottom 40 px. |
 | `offset_y` | `0` | Vertical nudge of the band, px (negative is up). |
 | `fps_active` | `60` | Frame rate while an agent is active. |
 | `fps_idle` | `30` | Frame rate while idle (hidden uses 0). |
 | `ease_ms` | `150` | Ease time toward a window's new position; 0 snaps. |
-| `lanes` | `[]` | `[start, end]` pixel pairs the ravens may walk; empty is full width. |
+| `stale_thinking_s` | `180` | Seconds without an event before thinking or memory reading shows as idle. |
+| `stale_tool_s` | `600` | Seconds without an event before a running tool shows as idle. |
+| `lanes` | `[]` | `[start, end]` monitor x-ranges of the bar's gaps that ravens may fly up through; empty means no flight into the bar. |
 
 See `config/config.example.toml`.
 
 ## Debug and demo
 
-- `yggd --debug` draws the lanes and geometry for tuning.
+- `yggd --debug` draws the flight lanes (if any) and the band geometry for tuning.
 - `yggd --demo` cycles every state with a fake session at a fixed placement.
 
 ## Protocol
