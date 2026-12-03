@@ -1,4 +1,5 @@
-//! Procedural actors: the branch and the two ravens.
+//! The perch scene: the branch and the two ravens. What they do lives here;
+//! how they look is a skin (`skin.rs`): procedural shapes or paper-doll art.
 
 pub mod branch;
 pub mod procedural_branch;
@@ -36,8 +37,8 @@ pub struct SceneState {
     pub perch: Rc<[(f64, f64)]>,
 }
 
-/// One drawable, animated thing. Final art can replace the procedural actors
-/// by implementing this.
+/// One drawable, animated thing in the scene. Its look comes from a skin: a
+/// new look implements `RavenSkin` or `BranchSkin`, not this.
 pub trait SceneActor {
     fn update(&mut self, dt: f64, scene: &SceneState);
     fn draw(&self, cr: &Context, pal: &Palette);

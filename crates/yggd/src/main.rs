@@ -10,7 +10,8 @@ mod theme;
 mod tracker;
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -90,13 +91,33 @@ fn window_ref(c: &Client) -> WindowRef {
     }
 }
 
+/// Where the config lives: `${XDG_CONFIG_HOME:-$HOME/.config}/yggdrasil-pet/config.toml`,
+/// as install.sh writes it (an empty `XDG_CONFIG_HOME` counts as unset).
+fn config_path(xdg_config: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let dir = match xdg_config.filter(|x| !x.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => PathBuf::from(home?).join(".config"),
+    };
+    Some(dir.join("yggdrasil-pet/config.toml"))
+}
+
+/// A path from the config with a leading `~/` made `$HOME/`. Without a home,
+/// or with any other path, it is left as written.
+fn expand_home(p: PathBuf, home: Option<&Path>) -> PathBuf {
+    match (p.strip_prefix("~"), home) {
+        (Ok(rest), Some(h)) => h.join(rest),
+        _ => p,
+    }
+}
+
 fn load_config() -> Config {
-    let path = std::env::var_os("HOME")
-        .map(|h| Path::new(&h).join(".config/yggdrasil-pet/config.toml"));
+    let home = std::env::var_os("HOME");
+    let path = config_path(std::env::var_os("XDG_CONFIG_HOME"), home.clone());
     let mut c = match path.and_then(|p| std::fs::read_to_string(p).ok()) {
         Some(s) => Config::from_toml(&s),
         None => Config::default(),
     };
+    c.art_dir = c.art_dir.map(|p| expand_home(p, home.as_deref().map(Path::new)));
     // Config does not range-check; zero frame rates mean "default", pad is never negative.
     let d = Config::default();
     if c.fps_active == 0 {
@@ -304,6 +325,28 @@ fn main() -> glib::ExitCode {
 mod tests {
     use super::*;
     use ygg_core::hypr::Workspace;
+
+    #[test]
+    fn config_path_follows_xdg_config_home_like_install_sh() {
+        let want = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(config_path(Some("/xdg".into()), Some("/home/u".into())), want("/xdg/yggdrasil-pet/config.toml"));
+        // Unset or empty: $HOME/.config, as `${XDG_CONFIG_HOME:-$HOME/.config}`.
+        assert_eq!(config_path(None, Some("/home/u".into())), want("/home/u/.config/yggdrasil-pet/config.toml"));
+        assert_eq!(config_path(Some("".into()), Some("/home/u".into())), want("/home/u/.config/yggdrasil-pet/config.toml"));
+        assert_eq!(config_path(None, None), None);
+        assert_eq!(config_path(Some("/xdg".into()), None), want("/xdg/yggdrasil-pet/config.toml"));
+    }
+
+    #[test]
+    fn art_dir_tilde_is_home() {
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(expand_home(PathBuf::from("~/art/set"), home), PathBuf::from("/home/u/art/set"));
+        assert_eq!(expand_home(PathBuf::from("/abs/art"), home), PathBuf::from("/abs/art"));
+        assert_eq!(expand_home(PathBuf::from("rel/~/art"), home), PathBuf::from("rel/~/art"));
+        assert_eq!(expand_home(PathBuf::from("~user/art"), home), PathBuf::from("~user/art"));
+        // No home to expand to: left as written.
+        assert_eq!(expand_home(PathBuf::from("~/art"), None), PathBuf::from("~/art"));
+    }
 
     #[test]
     fn demo_cycles_every_state_four_seconds_each() {

@@ -64,7 +64,8 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 
 ## Configuration
 
-`~/.config/yggdrasil-pet/config.toml`; every key is optional.
+`$XDG_CONFIG_HOME/yggdrasil-pet/config.toml` (default
+`~/.config/yggdrasil-pet/config.toml`), where `install.sh` puts it; every key is optional.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -75,7 +76,7 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 | `ease_ms` | `380` | Ease time toward a window's new position, matching Hyprland's default window animation (easeOutQuint, speed 3.79); 0 snaps. |
 | `stale_thinking_s` | `180` | Seconds without an event before thinking or memory reading shows as idle. |
 | `stale_tool_s` | `600` | Seconds without an event before a running tool shows as idle. |
-| `art_dir` | unset | Directory with the paper-doll art (see Art). Unset searches `$XDG_DATA_HOME/yggdrasil-pet/art`, then `~/.local/share/yggdrasil-pet/art`. |
+| `art_dir` | unset | Directory with the paper-doll art (see Art); a leading `~/` is your home. Unset searches `$XDG_DATA_HOME/yggdrasil-pet/art`, then `~/.local/share/yggdrasil-pet/art`. |
 | `lanes` | `[]` | `[start, end]` monitor x-ranges of the bar's gaps that ravens may fly up through; empty means no flight into the bar. |
 
 See `config/config.example.toml`.

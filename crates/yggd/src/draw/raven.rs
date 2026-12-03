@@ -90,8 +90,6 @@ pub struct Raven {
     skin: Rc<dyn RavenSkin>,
     /// The skin's size, read once: lane checks and flight headroom use it.
     metrics: RavenMetrics,
-    /// Lean into a peck (0..=1); only a cue sets it.
-    peck: f64,
 }
 
 impl Raven {
@@ -120,7 +118,6 @@ impl Raven {
             rng: if who == Actor::Muninn { 0x9E37_79B9_7F4A_7C15 } else { 0xD1B5_4A32_D192_ED03 },
             metrics: skin.metrics(),
             skin,
-            peck: 0.0,
         };
         r.quirk_in = r.rand(QUIRK_EVERY);
         r
@@ -385,7 +382,8 @@ impl Raven {
             head_tilt,
             spread,
             glow: self.glow,
-            peck: self.peck,
+            // Only a cue pecks: the summons sets it on the pose it draws.
+            peck: 0.0,
         }
     }
 
