@@ -44,6 +44,9 @@ pub fn layout(w: f64, tip_w: f64, mid_w: f64, base_w: f64) -> Vec<(SliceKind, f6
     out
 }
 
+/// How far right of a seam the next piece's polyline starts, in px.
+const SEAM_NUDGE: f64 = 1e-3;
+
 pub struct SpriteBranch {
     art: BranchArt,
 }
@@ -88,13 +91,20 @@ impl SpriteBranch {
             .collect()
     }
 
-    /// The pieces' polylines joined left to right over 0..=w; where two meet
-    /// the later piece's duplicate x is dropped so x stays strictly increasing.
+    /// The pieces' polylines joined left to right over 0..=w. A piece's first
+    /// point sits a hair right of the seam, so a step between slices stays a
+    /// near-vertical segment and each tile keeps its own slope, while x stays
+    /// strictly increasing.
     fn stitched(&self, w: f64, top: f64, height: f64, pick: impl Fn(&Slice) -> &[(f64, f64)]) -> Vec<(f64, f64)> {
         let mut out: Vec<(f64, f64)> = Vec::new();
-        for p in self.piece_lines(w, top, height, pick).into_iter().flatten() {
-            if out.last().is_none_or(|l| p.0 > l.0) {
-                out.push(p);
+        for (n, mut line) in self.piece_lines(w, top, height, pick).into_iter().enumerate() {
+            if n > 0 && line.len() >= 2 {
+                line[0].0 += SEAM_NUDGE.min((line[1].0 - line[0].0) / 2.0);
+            }
+            for p in line {
+                if out.last().is_none_or(|l| p.0 > l.0) {
+                    out.push(p);
+                }
             }
         }
         if out.len() < 2 {
@@ -213,6 +223,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sloped_tiles_keep_their_slope_after_stitching() {
+        let mut art = sprite_fixture::branch_art();
+        art.middle.centreline = vec![(0.0, -60.0), (100.0, -30.0)];
+        let s = SpriteBranch::new(art);
+        let line = s.centreline(950.0, 48.0, 48.0);
+        // Tiles start at x = 40 + 100k; local x 50 is mid-slope in every tile.
+        for k in 0..4 {
+            let y = crate::draw::skin::y_at(&line, 90.0 + 100.0 * f64::from(k));
+            assert!((y - (96.0 - 45.0)).abs() < 0.1, "tile {k}: y {y}");
+        }
+        assert!(line.windows(2).all(|p| p[1].0 > p[0].0));
     }
 
     #[test]

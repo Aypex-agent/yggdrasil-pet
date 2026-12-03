@@ -258,30 +258,63 @@ mod tests {
         }
     }
 
-    /// Renders the Scene over the fixture art at two widths to
-    /// `$YGG_RENDER_DIR` (default /tmp) for a look; checks the cyber layer
-    /// follows the art's centreline by finding vein colour near it.
+    /// A sloped-middle branch (so each tile is a saw tooth, far from a
+    /// straight line) drawn offscreen: the vein rails must sit at centreline
+    /// y +/- 6 and not at the straight-line position. With `YGG_RENDER_DIR`
+    /// set, the renders are also written there for a look.
     #[test]
-    fn offscreen_render_with_fixture_art() {
+    fn cyber_layer_follows_the_art_centreline() {
+        use crate::art::sprite_fixture::{MIDDLE, branch_art};
         use gtk4::cairo::{Context, Format, ImageSurface};
         let pal = Palette::fallback_cybr();
-        let dir = std::env::var("YGG_RENDER_DIR").unwrap_or_else(|_| "/tmp".into());
+        let bottom = 96.0;
         for w in [950, 1910] {
+            let mut art = branch_art();
+            // A tall middle, so the rails ride over body, not empty band.
+            let tall = ImageSurface::create(Format::ARgb32, 100, 90).unwrap();
+            let c = Context::new(&tall).unwrap();
+            c.set_source_rgb(f64::from(MIDDLE.0) / 255.0, f64::from(MIDDLE.1) / 255.0, f64::from(MIDDLE.2) / 255.0);
+            c.paint().unwrap();
+            drop(c);
+            art.middle.image = tall;
+            art.middle.centreline = vec![(0.0, -60.0), (100.0, -30.0)];
+            let skin = Rc::new(sprite_branch::SpriteBranch::new(art));
             let mut st = state(EventKind::Idle, 0.0);
             st.band.w = w;
-            let skin = Rc::new(sprite_branch::SpriteBranch::new(crate::art::sprite_fixture::branch_art()));
             let mut s = Scene::new(Rc::new(ProceduralRaven), skin.clone());
             s.update(FRAME, &st);
-            let surface = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+            let mut surface = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
             let cr = Context::new(&surface).unwrap();
-            s.draw(&cr, &pal);
+            s.branch.draw(&cr, &pal);
             drop(cr);
-            let mut f = std::fs::File::create(format!("{dir}/ygg-sprite-branch-{w}.png")).unwrap();
-            surface.write_to_png(&mut f).unwrap();
-            // The scene's perch line is the art's perch line.
-            let top = branch::top(96.0);
-            let want = skin.perch_line(f64::from(w), top, branch::height(96.0));
-            assert_eq!(&*s.branch.perch_line(), want.as_slice());
+            if let Some(dir) = std::env::var_os("YGG_RENDER_DIR") {
+                let mut f = std::fs::File::create(std::path::Path::new(&dir).join(format!("ygg-sprite-branch-{w}.png"))).unwrap();
+                surface.write_to_png(&mut f).unwrap();
+            }
+            let centre = skin.centreline(f64::from(w), branch::top(96.0), branch::height(96.0));
+            let straight = bottom - 24.0;
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let data = surface.data().unwrap();
+            // Any pixel within +/-2 rows of `y` at column `x` that is not plain body.
+            let vein_near = |x: usize, y: f64| {
+                (-2..=2).any(|d| {
+                    let row = (y.round() as i32 + d) as usize;
+                    let i = row * stride + x * 4;
+                    let (r, g, b) = (data[i + 2], data[i + 1], data[i]);
+                    let diff = |a: u8, c: u8| i32::from(a).abs_diff(i32::from(c));
+                    diff(r, MIDDLE.0).max(diff(g, MIDDLE.1)).max(diff(b, MIDDLE.2)) > 30
+                })
+            };
+            // Columns inside even vein steps (rails at +/-6) that lie wholly within one middle tile.
+            for x in [268, 280, 662, 672] {
+                let cy = skin::y_at(&centre, x as f64);
+                assert!((cy - straight).abs() > 8.0, "w={w} x={x}: centreline too close to straight to tell");
+                for off in [-6.0, 6.0] {
+                    assert!(vein_near(x, cy + off), "w={w} x={x}: no vein at centre{off:+}");
+                    assert!(!vein_near(x, straight + off), "w={w} x={x}: vein at the straight position");
+                }
+            }
         }
     }
 }
