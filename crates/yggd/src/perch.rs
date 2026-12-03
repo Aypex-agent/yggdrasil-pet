@@ -33,6 +33,17 @@ pub fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Whether a frame at `now` (µs) is due when the last drawn one was at `last`,
+/// for a rate capped at `fps`. A frame may come up to 2 ms early so vsync
+/// jitter does not push a due frame to the next vblank; more slack would let a
+/// high-refresh display exceed the cap (4 ms gave 33 fps for 30 at 165 Hz).
+pub(crate) fn frame_due(last: Option<i64>, now: i64, fps: u32) -> bool {
+    match last {
+        None => true,
+        Some(last) => now - last >= 1_000_000 / fps.max(1) as i64 - 2_000,
+    }
+}
+
 fn lerp(a: i32, b: i32, t: f64) -> i32 {
     (a as f64 + (b - a) as f64 * t).round() as i32
 }
@@ -118,11 +129,33 @@ pub(crate) fn gdk_monitor(name: &str) -> Option<gtk::gdk::Monitor> {
         .find(|m| m.connector().as_deref() == Some(name))
 }
 
+/// Every overlay window carries this class; one stylesheet makes them all transparent.
+const OVERLAY_CSS_CLASS: &str = "yggd-overlay";
+
+thread_local! {
+    /// Whether the overlay stylesheet is on the default display yet.
+    static OVERLAY_CSS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Add the transparent-background stylesheet to the display, once.
+fn install_overlay_css() {
+    if OVERLAY_CSS.get() {
+        return;
+    }
+    let Some(d) = gtk::gdk::Display::default() else { return };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&format!("window.{OVERLAY_CSS_CLASS} {{ background: transparent; }}"));
+    gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    OVERLAY_CSS.set(true);
+}
+
 /// A click-through, transparent, keyboard-less overlay layer surface that
 /// reserves no space. The caller sets anchors, size and monitor.
 pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class: &str) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.add_css_class(css_class);
+    window.add_css_class(OVERLAY_CSS_CLASS);
+    install_overlay_css();
     window.set_decorated(false);
     window.set_focusable(false);
     window.init_layer_shell();
@@ -130,12 +163,6 @@ pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class:
     window.set_namespace(Some(namespace));
     window.set_keyboard_mode(KeyboardMode::None);
     window.set_exclusive_zone(-1);
-
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("window.{css_class} {{ background: transparent; }}"));
-    if let Some(d) = gtk::gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    }
 
     // Click-through: an empty input region, set on realize and again on
     // map in case the toolkit replaces it while configuring the surface.
@@ -283,14 +310,11 @@ impl Perch {
                 return gtk::glib::ControlFlow::Continue;
             };
             let calm = view.state == EventKind::Idle && !i.scene.is_animating();
-            let fps = if calm { i.fps_idle } else { i.fps_active }.max(1);
-            // Half a frame of slack so vsync jitter does not skip a due frame.
-            let min_us = (1_000_000 / fps as i64) - 4_000;
-            let dt = match i.last_frame {
-                Some(last) if now - last < min_us => return gtk::glib::ControlFlow::Continue,
-                Some(last) => ((now - last) as f64 / 1e6).min(0.1),
-                None => 0.0,
-            };
+            let fps = if calm { i.fps_idle } else { i.fps_active };
+            if !frame_due(i.last_frame, now, fps) {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let dt = i.last_frame.map_or(0.0, |last| ((now - last) as f64 / 1e6).min(0.1));
             i.last_frame = Some(now);
             let state = SceneState {
                 focused_on_attention: view.state == EventKind::Attention,
@@ -444,6 +468,42 @@ mod tests {
         assert!(mid.rect.w < 900 && mid.rect.w > 800);
         assert_eq!(eased(a, b, ms(150), 150), b);
         assert_eq!(eased(a, b, ms(900), 150), b);
+    }
+
+    /// Frames `frame_due` lets through in one second of vsyncs at `hz`.
+    fn frames_in_a_second(hz: f64, fps: u32) -> u32 {
+        let mut last = None;
+        let mut n = 0;
+        for k in 0..(hz as i64) {
+            let now = (k as f64 * 1e6 / hz) as i64;
+            if frame_due(last, now, fps) {
+                last = Some(now);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn frame_due_caps_the_rate() {
+        assert!(frame_due(None, 0, 60), "the first frame is always due");
+        // Never more than the cap, never far below it.
+        for (hz, fps, lo) in [(165.0, 60, 50), (165.0, 30, 25), (144.0, 60, 45), (144.0, 30, 25), (120.0, 60, 60)] {
+            let n = frames_in_a_second(hz, fps);
+            assert!((lo..=fps).contains(&n), "{hz} Hz at {fps} fps: {n} frames");
+        }
+        assert_eq!(frames_in_a_second(60.0, 60), 60);
+        // 60 Hz vsync with 1 ms of jitter must not drop frames.
+        let mut last = None;
+        let mut n = 0;
+        for k in 0..60i64 {
+            let now = k * 16_667 + if k % 2 == 0 { 1_000 } else { 0 };
+            if frame_due(last, now, 60) {
+                last = Some(now);
+                n += 1;
+            }
+        }
+        assert_eq!(n, 60);
     }
 
     #[test]

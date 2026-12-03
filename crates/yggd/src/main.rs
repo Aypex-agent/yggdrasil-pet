@@ -169,7 +169,10 @@ impl App {
         let focused = self.focused_address().map(str::to_owned);
         for cue in self.store.due_cues(focused.as_deref(), ws, now) {
             match mon {
-                Some(m) => summons::play(&self.app, m, summons_corner(cue.workspace, ws), cue.kind, &self.palette),
+                Some(m) => {
+                    let corner = summons_corner(cue.workspace, ws);
+                    summons::play(&self.app, m, corner, cue.kind, &self.palette, self.config.fps_active)
+                }
                 None => eprintln!("yggd: cue {cue:?} dropped: no focused monitor"),
             }
         }

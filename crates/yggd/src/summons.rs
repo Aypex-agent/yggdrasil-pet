@@ -3,7 +3,8 @@
 
 use std::cell::Cell;
 use std::f64::consts::PI;
-use std::time::Instant;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -15,7 +16,7 @@ use ygg_core::protocol::Actor;
 use ygg_core::session::CueKind;
 
 use crate::draw::raven::{Raven, RavenMode};
-use crate::perch::{ease_out, gdk_monitor, overlay_window};
+use crate::perch::{ease_out, frame_due, gdk_monitor, overlay_window};
 
 /// Ravens are drawn at twice the perch scale.
 const SCALE: f64 = 2.0;
@@ -84,6 +85,27 @@ fn total_secs(kind: CueKind) -> f64 {
     }
 }
 
+/// How long after creation a cue's window is destroyed no matter what: the
+/// cue's length plus 2 s for a slow map. Without frames (output off, session
+/// locked) the tick that normally ends the cue never runs.
+fn watchdog(kind: CueKind) -> Duration {
+    Duration::from_secs_f64(total_secs(kind) + 2.0)
+}
+
+/// A cue's timeline: starts at the first frame, not when the window is made,
+/// so a slow map does not clip the peek.
+#[derive(Default)]
+struct CueClock(Cell<Option<Instant>>);
+
+impl CueClock {
+    /// Seconds into the cue at `now`; the first call starts the clock.
+    fn t(&self, now: Instant) -> f64 {
+        let start = self.0.get().unwrap_or(now);
+        self.0.set(Some(start));
+        now.duration_since(start).as_secs_f64()
+    }
+}
+
 /// Which way a raven faces to look into the screen from `corner`.
 fn facing(corner: Corner) -> i8 {
     match corner {
@@ -141,44 +163,69 @@ fn paint(cr: &gtk::cairo::Context, pal: &Palette, kind: CueKind, corner: Corner,
 }
 
 thread_local! {
-    static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// The id of the cue playing now, if any.
+    static PLAYING: Cell<Option<u64>> = const { Cell::new(None) };
+    static LAST_ID: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Play a cue on `monitor`. A cue that arrives while another is playing is
-/// dropped, not queued.
-pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: CueKind, palette: &Palette) {
-    if PLAYING.get() {
+/// Cue `id` is over. A late watchdog from an earlier cue leaves a newer one be.
+fn finish(id: u64) {
+    if PLAYING.get() == Some(id) {
+        PLAYING.set(None);
+    }
+}
+
+/// Play a cue on `monitor`, repainting at most `fps` times a second. A cue that
+/// arrives while another is playing is dropped, not queued.
+pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: CueKind, palette: &Palette, fps: u32) {
+    if PLAYING.get().is_some() {
         return;
     }
     let Some(gdk_mon) = gdk_monitor(&monitor.name) else {
         eprintln!("yggd: summons: no output named {}", monitor.name);
         return;
     };
-    PLAYING.set(true);
+    let id = LAST_ID.get() + 1;
+    LAST_ID.set(id);
+    PLAYING.set(Some(id));
 
     let window = overlay_window(app, "yggdrasil-summons", "yggd-summons");
     for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
         window.set_anchor(e, true);
     }
     window.set_monitor(Some(&gdk_mon));
-    window.connect_destroy(|_| PLAYING.set(false));
+    window.connect_destroy(move |_| finish(id));
 
-    let start = Instant::now();
+    let clock = Rc::new(CueClock::default());
     let pal = palette.clone();
     let area = gtk::DrawingArea::new();
+    let c = clock.clone();
     area.set_draw_func(move |_, cr, w, h| {
-        paint(cr, &pal, kind, corner, start.elapsed().as_secs_f64(), w as f64, h as f64);
+        paint(cr, &pal, kind, corner, c.t(Instant::now()), w as f64, h as f64);
     });
     window.set_child(Some(&area));
 
     let total = total_secs(kind);
-    window.add_tick_callback(move |win, _| {
-        if start.elapsed().as_secs_f64() >= total {
+    let last_frame = Cell::new(None);
+    window.add_tick_callback(move |win, frame_clock| {
+        if clock.t(Instant::now()) >= total {
             win.destroy();
             return gtk::glib::ControlFlow::Break;
         }
-        win.child().inspect(|c| c.queue_draw());
+        let now = frame_clock.frame_time();
+        if frame_due(last_frame.get(), now, fps) {
+            last_frame.set(Some(now));
+            win.child().inspect(|c| c.queue_draw());
+        }
         gtk::glib::ControlFlow::Continue
+    });
+
+    let weak = window.downgrade();
+    gtk::glib::timeout_add_local_once(watchdog(kind), move || {
+        if let Some(w) = weak.upgrade() {
+            w.destroy();
+        }
+        finish(id);
     });
     window.set_visible(true);
 }
@@ -186,6 +233,7 @@ pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: Cue
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const W: f64 = 1920.0;
     const H: f64 = 1080.0;
@@ -234,6 +282,25 @@ mod tests {
         assert!(summons_frame(2.3, c, CueKind::Summons, W, H).is_empty(), "pause between peek and flyby");
         assert!(summons_frame(3.0, c, CueKind::Peek, W, H).is_empty(), "a peek has no flyby");
         assert_eq!(summons_frame(3.0, c, CueKind::Summons, W, H).len(), 1);
+    }
+
+    #[test]
+    fn cue_clock_starts_at_first_frame() {
+        let created = Instant::now();
+        let clock = CueClock::default();
+        // The first frame comes 0.5 s after creation (a slow map): the peek
+        // still starts at t = 0.
+        let first = created + Duration::from_millis(500);
+        assert_eq!(clock.t(first), 0.0);
+        assert_eq!(clock.t(first + Duration::from_millis(250)), 0.25);
+        assert_eq!(clock.t(first + Duration::from_secs(1)), 1.0);
+    }
+
+    #[test]
+    fn watchdog_outlasts_the_cue() {
+        for k in [CueKind::Peek, CueKind::Summons] {
+            assert_eq!(watchdog(k), Duration::from_secs_f64(total_secs(k) + 2.0));
+        }
     }
 
     #[test]
