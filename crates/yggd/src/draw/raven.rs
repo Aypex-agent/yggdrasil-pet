@@ -294,6 +294,61 @@ impl SceneActor for Raven {
     fn is_animating(&self) -> bool {
         self.mode != RavenMode::Perch || self.pending.is_some() || self.quirk_t >= 0.0
     }
+
+    /// A raven holding still (perched, watching or flaring, settled on its
+    /// spot and glow) changes only at its next breath step or idle quirk.
+    fn next_change(&self) -> Option<f64> {
+        use RavenMode::*;
+        let still = matches!(self.mode, Perch | Watch | Flare) && self.pending.is_none() && self.quirk_t < 0.0;
+        let settled = (self.x - self.home_x).abs() < SETTLED_PX
+            && (self.y - self.home_y).abs() < SETTLED_PX
+            && (self.glow - glow_for(self.mode)).abs() < SETTLED_GLOW
+            && self.jitter == 0.0;
+        if !(still && settled) {
+            return None;
+        }
+        let breath = next_breath_step(self.clock);
+        Some(if self.mode == Perch { breath.min(self.quirk_in.max(0.0)) } else { breath })
+    }
+}
+
+/// Within this of its spot (px) and glow, a raven counts as settled: what is
+/// left of the ease is under a quantization step.
+const SETTLED_PX: f64 = 0.05;
+const SETTLED_GLOW: f64 = 0.01;
+
+/// Vertical scale from breathing at `clock`, plus the error ruffle.
+fn stretch_at(clock: f64, jitter: f64) -> f64 {
+    1.0 + BREATH_AMP * (std::f64::consts::TAU * BREATH_HZ * clock).sin() + jitter
+}
+
+/// Breathing as `pose_key` quantizes it: half pixels of height.
+fn breath_key(clock: f64, jitter: f64) -> i32 {
+    ((stretch_at(clock, jitter) - 1.0) * HEIGHT_PX * 2.0).round() as i32
+}
+
+/// Seconds after `clock` until the (ruffle-free) breath key next changes.
+fn next_breath_step(clock: f64) -> f64 {
+    const SCAN: f64 = 0.01;
+    let k = breath_key(clock, 0.0);
+    let (mut lo, mut hi) = (0.0, SCAN);
+    while breath_key(clock + hi, 0.0) == k {
+        if hi > 1.0 / BREATH_HZ {
+            return f64::INFINITY;
+        }
+        lo = hi;
+        hi += SCAN;
+    }
+    // Narrow to well under a millisecond; `hi` is always past the change.
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0;
+        if breath_key(clock + mid, 0.0) == k {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
 }
 
 // Silhouette, facing right, feet at the origin, y up is negative.
@@ -318,7 +373,7 @@ fn blend<const N: usize>(a: &[(f64, f64); N], b: &[(f64, f64); N], t: f64) -> Ve
 impl Raven {
     /// Vertical scale from breathing and the error ruffle.
     fn stretch(&self) -> f64 {
-        1.0 + BREATH_AMP * (std::f64::consts::TAU * BREATH_HZ * self.clock).sin() + self.jitter
+        stretch_at(self.clock, self.jitter)
     }
 
     /// Quantized pose: position in half pixels, breathing in half pixels of
@@ -334,7 +389,7 @@ impl Raven {
             (self.y * 2.0).round() as i32,
             self.facing as i32,
             (self.glow * 16.0).round() as i32,
-            ((self.stretch() - 1.0) * HEIGHT_PX * 2.0).round() as i32,
+            breath_key(self.clock, self.jitter),
             tilt,
             spread,
             self.mode as i32,
@@ -456,6 +511,33 @@ mod tests {
                 r.update(1.0 / 30.0, &scene(EventKind::Idle, pad));
             }
             assert!((r.y - feet).abs() < 0.01, "pad {pad}: feet at {}", r.y);
+        }
+    }
+
+    #[test]
+    fn breath_step_lands_on_the_next_change() {
+        for c in [0.0, 0.37, 1.0, 2.5, 3.99] {
+            let d = next_breath_step(c);
+            assert!(d > 0.0 && d < 1.0 / BREATH_HZ, "clock {c}: {d}");
+            assert_ne!(breath_key(c + d, 0.0), breath_key(c, 0.0), "clock {c}: no change at {d}");
+            assert_eq!(breath_key(c + d - 0.001, 0.0), breath_key(c, 0.0), "clock {c}: changed before {d}");
+        }
+    }
+
+    #[test]
+    fn settled_raven_sleeps_until_breath_or_quirk() {
+        let mut r = Raven::new(Actor::Huginn);
+        for _ in 0..60 {
+            r.update(1.0 / 30.0, &scene(EventKind::Idle, 96));
+        }
+        assert!(r.quirk_t < 0.0, "the first quirk is at least 6 s away");
+        let d = r.next_change().expect("a settled perched raven may sleep");
+        assert!(d <= next_breath_step(r.clock) && d <= r.quirk_in.max(0.0) + 1e-9);
+        // A pacing raven never sleeps.
+        let mut p = Raven::new(Actor::Huginn);
+        for _ in 0..30 {
+            p.update(1.0 / 30.0, &scene(EventKind::Thinking, 96));
+            assert_eq!(p.next_change(), None);
         }
     }
 

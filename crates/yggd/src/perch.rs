@@ -30,6 +30,11 @@ pub fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// ToolExec's travelling pulses repaint at most this often.
+const TOOL_EXEC_FPS: u32 = 30;
+/// Wake this long after a computed pose change, so the change has happened.
+const WAKE_MARGIN: Duration = Duration::from_millis(1);
+
 /// Whether a frame at `now` (µs) is due when the last drawn one was at `last`,
 /// for a rate capped at `fps`. A frame may come up to 2 ms early so vsync
 /// jitter does not push a due frame to the next vblank; more slack would let a
@@ -93,7 +98,14 @@ struct Inner {
     fps_idle: u32,
     /// The renderer's own clock: when the state or lead last changed.
     changed_at: Instant,
+    /// The frame-clock tick, while something moves.
     anim_tick: Option<TickCallbackId>,
+    /// The wake-up timer, while the scene is still and the tick is off.
+    sleep: Option<gtk::glib::SourceId>,
+    /// The scene state of the frame before a sleep. The first frame after it
+    /// first advances the scene through the sleep with this, so its clocks
+    /// keep time however the view has changed meanwhile.
+    slept_on: Option<SceneState>,
     last_frame: Option<i64>,
     last_pose: u64,
 }
@@ -199,6 +211,8 @@ impl Perch {
             fps_idle: Config::default().fps_idle,
             changed_at: Instant::now(),
             anim_tick: None,
+            sleep: None,
+            slept_on: None,
             last_frame: None,
             last_pose: 0,
         }));
@@ -255,10 +269,15 @@ impl Perch {
             i.shown = None;
             i.anim = None;
             i.last_frame = None;
+            i.slept_on = None;
             let id = i.anim_tick.take();
+            let sleep = i.sleep.take();
             drop(i);
             if let Some(id) = id {
                 id.remove();
+            }
+            if let Some(s) = sleep {
+                s.remove();
             }
             self.window.set_visible(false);
             return;
@@ -293,49 +312,115 @@ impl Perch {
         } else {
             self.start_ticking();
         }
-        self.ensure_anim();
+        // The band changed size or place: the scene must see it now.
+        self.wake();
     }
 
-    /// Run the animation tick while the perch is visible. Idle frames are
-    /// thinned to `fps_idle` by skipping.
+    /// Keep the scene animating while the perch is visible: ticking, or
+    /// asleep until its next pose change.
     fn ensure_anim(&self) {
-        if self.inner.borrow().anim_tick.is_some() {
+        let i = self.inner.borrow();
+        if i.anim_tick.is_some() || i.sleep.is_some() {
             return;
         }
+        drop(i);
+        self.start_anim_tick();
+    }
+
+    /// Something changed: end any sleep and tick from the next frame.
+    fn wake(&self) {
+        let sleep = self.inner.borrow_mut().sleep.take();
+        if let Some(s) = sleep {
+            s.remove();
+        }
+        if self.inner.borrow().anim_tick.is_none() {
+            self.start_anim_tick();
+        }
+    }
+
+    /// Tick on the frame clock while anything moves. Frames are thinned to
+    /// `fps_idle` when idle, `TOOL_EXEC_FPS` for ToolExec and `fps_active`
+    /// otherwise. Once the scene is still, the tick is removed and a timer
+    /// wakes it at the next pose change, so an idle perch does not keep the
+    /// frame clock running at the display rate.
+    fn start_anim_tick(&self) {
         let this = self.clone();
-        let id = self.window.add_tick_callback(move |_, clock| {
-            let now = clock.frame_time();
-            let mut i = this.inner.borrow_mut();
-            let (Some(g), Some(view)) = (i.shown, i.view.clone()) else {
-                i.last_frame = None;
-                return gtk::glib::ControlFlow::Continue;
-            };
-            let calm = view.state == EventKind::Idle && !i.scene.is_animating();
-            let fps = if calm { i.fps_idle } else { i.fps_active };
-            if !frame_due(i.last_frame, now, fps) {
-                return gtk::glib::ControlFlow::Continue;
+        let id = self.window.add_tick_callback(move |_, clock| match this.frame(clock.frame_time()) {
+            None => gtk::glib::ControlFlow::Continue,
+            Some(d) => {
+                this.inner.borrow_mut().anim_tick = None;
+                this.sleep_for(d);
+                gtk::glib::ControlFlow::Break
             }
-            let dt = i.last_frame.map_or(0.0, |last| ((now - last) as f64 / 1e6).min(0.1));
-            i.last_frame = Some(now);
-            let state = SceneState {
-                focused_on_attention: view.state == EventKind::Attention,
-                t: i.changed_at.elapsed().as_secs_f64(),
-                band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: i.pad },
-                lanes: lanes_to_surface(&i.lanes, g.rect.x),
-                view,
-            };
-            i.scene.update(dt, &state);
-            // Repaint only when the drawn pose really changed.
-            let pose = i.scene.pose_key();
-            let dirty = pose != i.last_pose;
-            i.last_pose = pose;
-            drop(i);
-            if dirty {
-                this.area.queue_draw();
-            }
-            gtk::glib::ControlFlow::Continue
         });
         self.inner.borrow_mut().anim_tick = Some(id);
+    }
+
+    /// Sleep `d`, then run a frame and tick or sleep again as it says.
+    fn sleep_for(&self, d: Duration) {
+        let this = self.clone();
+        let id = gtk::glib::timeout_add_local_once(d + WAKE_MARGIN, move || {
+            this.inner.borrow_mut().sleep = None;
+            match this.frame(gtk::glib::monotonic_time()) {
+                None => this.start_anim_tick(),
+                Some(d) => this.sleep_for(d),
+            }
+        });
+        self.inner.borrow_mut().sleep = Some(id);
+    }
+
+    /// One animation frame at `now` (µs, monotonic clock): advance the scene
+    /// and repaint if its pose changed. Returns how long the scene can sleep
+    /// before the next pose change, or `None` to keep ticking.
+    fn frame(&self, now: i64) -> Option<Duration> {
+        let mut i = self.inner.borrow_mut();
+        let (Some(g), Some(view)) = (i.shown, i.view.clone()) else {
+            i.last_frame = None;
+            return None;
+        };
+        let elapsed = i.last_frame.map_or(0.0, |last| (now - last).max(0) as f64 / 1e6);
+        let dt = match i.slept_on.take() {
+            Some(before) => {
+                // Advance through the sleep as the still scene it was.
+                i.scene.update(elapsed, &before);
+                0.0
+            }
+            None => {
+                let calm = view.state == EventKind::Idle && !i.scene.is_animating();
+                let fps = match view.state {
+                    _ if calm => i.fps_idle,
+                    EventKind::ToolExec => i.fps_active.min(TOOL_EXEC_FPS),
+                    _ => i.fps_active,
+                };
+                if !frame_due(i.last_frame, now, fps) {
+                    return None;
+                }
+                elapsed.min(0.1)
+            }
+        };
+        i.last_frame = Some(now);
+        let state = SceneState {
+            focused_on_attention: view.state == EventKind::Attention,
+            t: i.changed_at.elapsed().as_secs_f64(),
+            band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: i.pad },
+            lanes: lanes_to_surface(&i.lanes, g.rect.x),
+            view,
+        };
+        i.scene.update(dt, &state);
+        // Repaint only when the drawn pose really changed.
+        let pose = i.scene.pose_key();
+        let dirty = pose != i.last_pose;
+        i.last_pose = pose;
+        // Sleep only while still and not easing to a new place.
+        let next = if i.anim.is_some() { None } else { i.scene.next_change() };
+        if next.is_some() {
+            i.slept_on = Some(state);
+        }
+        drop(i);
+        if dirty {
+            self.area.queue_draw();
+        }
+        next.map(|s| Duration::from_secs_f64(s.min(3600.0)))
     }
 
     fn apply(&self, g: Geo) {
@@ -386,9 +471,13 @@ impl Perch {
         // Always keep the newest view; only a real change repaints.
         i.view = Some(view);
         i.palette = palette.clone();
+        let visible = i.shown.is_some();
         drop(i);
         if redraw {
             self.area.queue_draw();
+        }
+        if beat_changed && visible {
+            self.wake();
         }
     }
 }

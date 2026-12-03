@@ -237,6 +237,11 @@ impl SceneActor for Branch {
             _ => false,
         }
     }
+
+    /// Between effects the branch is static.
+    fn next_change(&self) -> Option<f64> {
+        if self.is_animating() { None } else { Some(f64::INFINITY) }
+    }
 }
 
 #[cfg(test)]
