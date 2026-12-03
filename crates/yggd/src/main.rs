@@ -39,7 +39,7 @@ struct App {
     palette: Palette,
     tracker: TrackerState,
     perch: Perch,
-    /// How the ravens look, shared by the perch and the summons.
+    /// How the summons raven looks: Huginn's skin, as it is drawn as Huginn.
     raven_skin: Rc<dyn RavenSkin>,
     app: gtk::Application,
     /// When the cue schedule was last polled.
@@ -244,32 +244,37 @@ fn main() -> glib::ExitCode {
         if let Some(w) = art::config_art_dir_warning(&config) {
             eprintln!("{w}");
         }
-        let (raven_art, branch_art) = match art::art_dir(&config) {
+        let (raven_arts, branch_art) = match art::art_dir(&config) {
             Some(dir) => {
-                let (raven, branch) = art::load_art(&dir);
+                let (ravens, branch) = art::load_art(&dir);
                 eprintln!(
-                    "yggd: art {}: raven {}, branch {}",
+                    "yggd: art {}: huginn {}, muninn {}, branch {}",
                     dir.display(),
-                    if raven.is_some() { "loaded" } else { "procedural" },
+                    if ravens.huginn.is_some() { "loaded" } else { "procedural" },
+                    if ravens.muninn.is_some() { "loaded" } else { "procedural" },
                     if branch.is_some() { "loaded" } else { "procedural" },
                 );
-                (raven, branch)
+                (ravens, branch)
             }
             None => {
                 eprintln!("{}", art::NO_ART_MESSAGE);
-                (None, None)
+                (art::RavenArts { huginn: None, muninn: None }, None)
             }
         };
-        // The summons overlay shares this skin.
-        let raven_skin: Rc<dyn RavenSkin> = match raven_art {
-            Some(art) => Rc::new(SpriteRaven::new(art)),
-            None => Rc::new(ProceduralRaven),
+        let skin_for = |art: Option<art::RavenArt>| -> Rc<dyn RavenSkin> {
+            match art {
+                Some(art) => Rc::new(SpriteRaven::new(art)),
+                None => Rc::new(ProceduralRaven),
+            }
         };
+        // The summons overlay draws Huginn, so it shares his skin.
+        let raven_skin = skin_for(raven_arts.huginn);
+        let muninn_skin = skin_for(raven_arts.muninn);
         let branch_skin: Rc<dyn BranchSkin> = match branch_art {
             Some(art) => Rc::new(SpriteBranch::new(art)),
             None => Rc::new(ProceduralBranch),
         };
-        let perch = Perch::new(app, raven_skin.clone(), branch_skin);
+        let perch = Perch::new(app, raven_skin.clone(), muninn_skin, branch_skin);
         perch.set_config(&config, debug);
         let store = SessionStore::new(
             Duration::from_secs(config.stale_thinking_s.into()),

@@ -65,9 +65,13 @@ def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image
     rescue(src_accent, accent, eye)
 
     idx = nearest(small)
-    # Blended pixels must not fall back to a reserved colour in the sprite.
+    # Mask pixels keep their own reserved colour in the sprite (the art's red
+    # eye and cyan accent, shown at rest). Elsewhere a blended pixel must not
+    # fall back to a reserved colour: it goes dark.
     reserved = np.isin(idx, [names.index("eye"), names.index("accent")])
-    idx = np.where(eye | accent | reserved, names.index("dark"), idx)
+    idx = np.where(reserved, names.index("dark"), idx)
+    idx = np.where(eye, names.index("eye"), idx)
+    idx = np.where(accent, names.index("accent"), idx)
     out = np.zeros(small.shape, dtype=np.uint8)
     out[..., :3] = colours[idx]
     out[..., 3] = np.where(opaque, 255, 0)

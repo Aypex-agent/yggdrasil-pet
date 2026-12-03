@@ -63,10 +63,11 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(raven_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Scene {
+    /// Each raven wears its own skin.
+    pub fn new(huginn_skin: Rc<dyn RavenSkin>, muninn_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Scene {
         Scene {
             branch: Branch::new(branch_skin),
-            ravens: [Raven::new(Actor::Huginn, raven_skin.clone()), Raven::new(Actor::Muninn, raven_skin)],
+            ravens: [Raven::new(Actor::Huginn, huginn_skin), Raven::new(Actor::Muninn, muninn_skin)],
         }
     }
 
@@ -135,9 +136,32 @@ mod tests {
 
     const FRAME: f64 = 1.0 / 30.0;
 
+    /// A skin that records the `who` of every pose it is asked to draw.
+    struct Recorder(std::cell::RefCell<Vec<Actor>>);
+
+    impl RavenSkin for Recorder {
+        fn draw(&self, _: &Context, _: &Palette, pose: &skin::RavenPose) {
+            self.0.borrow_mut().push(pose.who);
+        }
+        fn metrics(&self) -> skin::RavenMetrics {
+            ProceduralRaven.metrics()
+        }
+    }
+
+    #[test]
+    fn each_raven_draws_with_its_own_skin() {
+        let (h, m) = (Rc::new(Recorder(Default::default())), Rc::new(Recorder(Default::default())));
+        let mut s = Scene::new(h.clone(), m.clone(), Rc::new(ProceduralBranch));
+        s.update(0.0, &state(EventKind::Idle, 0.0));
+        let surf = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 900, 200).unwrap();
+        s.draw(&Context::new(&surf).unwrap(), &Palette::fallback_cybr());
+        assert_eq!(*h.0.borrow(), [Actor::Huginn]);
+        assert_eq!(*m.0.borrow(), [Actor::Muninn]);
+    }
+
     #[test]
     fn scene_sleeps_only_when_nothing_moves() {
-        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         for n in 0..90 {
             s.update(FRAME, &state(EventKind::Idle, n as f64 * FRAME));
         }
@@ -145,7 +169,7 @@ mod tests {
         assert!(!s.is_animating());
         assert!(s.next_change().is_some_and(|d| d > 0.0));
         for k in [EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec] {
-            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
             for n in 0..30 {
                 s.update(FRAME, &state(k, n as f64 * FRAME));
                 assert_eq!(s.next_change(), None, "{k:?} frame {n}");
@@ -157,7 +181,7 @@ mod tests {
     /// the scene allows it. Returns, for every component of every actor's pose
     /// key (branch, then each raven), each distinct value and when it appeared.
     fn timeline(kind: EventKind, secs: f64, sleep: bool) -> Vec<Vec<(f64, i32)>> {
-        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         let mut t = 0.0;
         let mut out: Vec<Vec<(f64, i32)>> = Vec::new();
         s.update(0.0, &state(kind, t));
@@ -229,7 +253,7 @@ mod tests {
         }) {
             let mut st = state(kind, 0.0);
             st.band.w = w;
-            let mut s = Scene::new(Rc::new(ProceduralRaven), mk());
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralRaven), mk());
             let (mut upd, mut body, mut branch, mut ravens) = (0.0, 0.0, 0.0, 0.0);
             for n in 0..N {
                 st.t = n as f64 * FRAME;
@@ -282,7 +306,7 @@ mod tests {
             let skin = Rc::new(sprite_branch::SpriteBranch::new(art));
             let mut st = state(EventKind::Idle, 0.0);
             st.band.w = w;
-            let mut s = Scene::new(Rc::new(ProceduralRaven), skin.clone());
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralRaven), skin.clone());
             s.update(FRAME, &st);
             let mut surface = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
             let cr = Context::new(&surface).unwrap();

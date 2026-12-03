@@ -13,11 +13,13 @@ use ygg_core::config::Config;
 
 pub const RAVEN_PARTS: [&str; 6] = ["tail", "wing_far", "legs", "body", "head", "wing_near"];
 
+#[derive(Clone)]
 pub struct RavenArt {
     pub parts: Vec<Part>,
     pub beak_tip: (f64, f64),
 }
 
+#[derive(Clone)]
 pub struct Part {
     pub name: String,
     pub image: ImageSurface,
@@ -26,6 +28,12 @@ pub struct Part {
     pub z: i32,
     pub eye_mask: Option<ImageSurface>,
     pub accent_mask: Option<ImageSurface>,
+}
+
+/// The raven art per actor. `None` draws that raven procedurally.
+pub struct RavenArts {
+    pub huginn: Option<RavenArt>,
+    pub muninn: Option<RavenArt>,
 }
 
 pub struct Slice {
@@ -75,20 +83,53 @@ pub fn config_art_dir_warning(config: &Config) -> Option<String> {
     Some(format!("yggd: config art_dir {} is not a directory; ignoring it", p.display()))
 }
 
-/// Load both halves of the set in `dir`. Each half fails alone.
-pub fn load_art(dir: &Path) -> (Option<RavenArt>, Option<BranchArt>) {
+/// Load the set in `dir`: each raven's art and the branch. Each fails alone.
+pub fn load_art(dir: &Path) -> (RavenArts, Option<BranchArt>) {
     let manifest = match read_manifest(dir) {
         Ok(m) => m,
         Err(e) => {
             for half in ["raven", "branch"] {
                 eprintln!("yggd: art {}: {e}; using procedural {half}", dir.display());
             }
-            return (None, None);
+            return (RavenArts { huginn: None, muninn: None }, None);
         }
     };
-    let raven = report(dir, "raven", manifest.get("raven").ok_or("no \"raven\" section".to_string()).and_then(|v| load_raven(dir, v)));
+    let ravens = load_ravens(dir, &manifest);
     let branch = report(dir, "branch", manifest.get("branch").ok_or("no \"branch\" section".to_string()).and_then(|v| load_branch(dir, v)));
-    (raven, branch)
+    (ravens, branch)
+}
+
+/// One log line for a raven with no `"huginn"`/`"muninn"` section.
+fn missing_raven_message(dir: &Path, who: &str) -> String {
+    format!("yggd: art {}: no \"{who}\" section; using procedural {who}", dir.display())
+}
+
+/// A shared `"raven"` section serves both ravens; else `"huginn"` and
+/// `"muninn"` each stand alone. The two styles must not be mixed.
+fn load_ravens(dir: &Path, manifest: &Value) -> RavenArts {
+    let section = |k: &str| manifest.get(k);
+    let (shared, h, m) = (section("raven"), section("huginn"), section("muninn"));
+    if shared.is_some() && (h.is_some() || m.is_some()) {
+        let e = "\"raven\" cannot be combined with \"huginn\"/\"muninn\"".to_string();
+        eprintln!("yggd: art {}: {e}; using procedural raven", dir.display());
+        return RavenArts { huginn: None, muninn: None };
+    }
+    if let Some(v) = shared {
+        let art = report(dir, "raven", load_raven(dir, v));
+        return RavenArts { huginn: art.clone(), muninn: art };
+    }
+    if h.is_none() && m.is_none() {
+        eprintln!("yggd: art {}: no \"raven\" section; using procedural raven", dir.display());
+        return RavenArts { huginn: None, muninn: None };
+    }
+    let one = |who: &str, v: Option<&Value>| match v {
+        Some(v) => report(dir, who, load_raven(dir, v).map_err(|e| format!("{who}: {e}"))),
+        None => {
+            eprintln!("{}", missing_raven_message(dir, who));
+            None
+        }
+    };
+    RavenArts { huginn: one("huginn", h), muninn: one("muninn", m) }
 }
 
 fn report<T>(dir: &Path, half: &str, r: Res<T>) -> Option<T> {
@@ -252,8 +293,11 @@ pub(crate) mod sprite_fixture {
     pub const WING_FAR: (u8, u8, u8) = (200, 200, 40);
     pub const HEAD: (u8, u8, u8) = (40, 200, 40);
     pub const WING_NEAR: (u8, u8, u8) = (200, 40, 200);
-    /// The eye's pixel within the head image.
-    pub const EYE_PIXEL: (i32, i32) = (4, 1);
+    /// The art's own eye colour (the pipeline's red), shown at rest.
+    pub const EYE_ART: (u8, u8, u8) = (255, 0, 64);
+    /// The eye's pixel within the head image: its top-right corner, so the
+    /// pixels above and to its right (1 and 2 units out) are clear.
+    pub const EYE_PIXEL: (i32, i32) = (5, 0);
 
     fn solid(path: &Path, w: i32, h: i32, c: (u8, u8, u8), only: Option<(i32, i32)>) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -272,6 +316,21 @@ pub(crate) mod sprite_fixture {
             cx.rectangle(0.0, 0.0, 1.0, 1.0);
             cx.fill().unwrap();
         }
+        drop(cx);
+        s.write_to_png(&mut File::create(path).unwrap()).unwrap();
+    }
+
+    /// Repaint one pixel of the PNG at `path` in `c`, fully opaque.
+    fn paint_pixel(path: &Path, (x, y): (i32, i32), c: (u8, u8, u8)) {
+        let src = ImageSurface::create_from_png(&mut BufReader::new(File::open(path).unwrap())).unwrap();
+        let s = ImageSurface::create(Format::ARgb32, src.width(), src.height()).unwrap();
+        let cx = Context::new(&s).unwrap();
+        cx.set_source_surface(&src, 0.0, 0.0).unwrap();
+        cx.paint().unwrap();
+        cx.set_operator(cairo::Operator::Source);
+        cx.set_source_rgb(f64::from(c.0) / 255.0, f64::from(c.1) / 255.0, f64::from(c.2) / 255.0);
+        cx.rectangle(f64::from(x), f64::from(y), 1.0, 1.0);
+        cx.fill().unwrap();
         drop(cx);
         s.write_to_png(&mut File::create(path).unwrap()).unwrap();
     }
@@ -312,7 +371,8 @@ pub(crate) mod sprite_fixture {
     /// Writes the raven half (no branch). Feet at the origin, facing right:
     /// legs, body and tail on the ground line; the head sits directly on the
     /// body; the near wing starts over the body with its pivot to its left.
-    /// `head.png` is solid HEAD with a one-pixel eye mask at `EYE_PIXEL`.
+    /// `head.png` is solid HEAD with one `EYE_ART` pixel, and a one-pixel eye
+    /// mask over it, at `EYE_PIXEL`.
     pub fn write(dir: &Path) {
         // (name, size, origin, pivot, colour)
         type Spec = (&'static str, (i32, i32), (i32, i32), (i32, i32), (u8, u8, u8));
@@ -331,6 +391,7 @@ pub(crate) mod sprite_fixture {
                 "origin": [origin.0, origin.1], "pivot": [pivot.0, pivot.1], "z": z,
                 "eye_mask": null, "accent_mask": null});
             if name == "head" {
+                paint_pixel(&dir.join("raven/head.png"), EYE_PIXEL, EYE_ART);
                 solid(&dir.join("raven/head_eye.png"), w, h, (255, 255, 255), Some(EYE_PIXEL));
                 part["eye_mask"] = json!("raven/head_eye.png");
             }
@@ -360,6 +421,14 @@ mod tests {
         cx.fill().unwrap();
         drop(cx);
         s.write_to_png(&mut File::create(path).unwrap()).unwrap();
+    }
+
+    /// Shared-manifest view of `load_art`: both ravens must agree, and the
+    /// result is Huginn's, so the older tests read as before.
+    fn load(dir: &Path) -> (Option<RavenArt>, Option<BranchArt>) {
+        let (r, b) = load_art(dir);
+        assert_eq!(r.huginn.is_some(), r.muninn.is_some(), "a shared set gives both ravens or neither");
+        (r.huginn, b)
     }
 
     fn manifest() -> Value {
@@ -406,7 +475,7 @@ mod tests {
     fn loads_a_valid_set() {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         let r = r.expect("raven loads");
         let b = b.expect("branch loads");
         let order: Vec<&str> = r.parts.iter().map(|p| p.name.as_str()).collect();
@@ -428,7 +497,7 @@ mod tests {
             m["raven"]["parts"][3]["eye_mask"] = json!("raven/body_eye.png");
         });
         png(&t.path().join("raven/body_eye.png"), 20, 30);
-        let (r, _) = load_art(t.path());
+        let (r, _) = load(t.path());
         let body = r.unwrap().parts.into_iter().find(|p| p.name == "body").unwrap();
         assert!(body.eye_mask.is_some());
         assert!(body.accent_mask.is_none());
@@ -448,7 +517,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
         rgb_png(&t.path().join("raven/head.png"), 20, 30);
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
     }
@@ -458,7 +527,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
         rgb_png(&t.path().join("branch/middle.png"), 40, 30);
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_some());
         assert!(b.is_none());
     }
@@ -468,19 +537,19 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
         png(&t.path().join("branch/tip.png"), 30, 30);
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_some());
         assert!(b.is_none());
         // Equal widths are fine.
         png(&t.path().join("branch/tip.png"), 40, 30);
-        assert!(load_art(t.path()).1.is_some());
+        assert!(load(t.path()).1.is_some());
     }
 
     #[test]
     fn mask_without_alpha_rejects_the_raven_half() {
         let t = fixture_with(|m| m["raven"]["parts"][3]["eye_mask"] = json!("raven/body_eye.png"));
         rgb_png(&t.path().join("raven/body_eye.png"), 20, 30);
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
     }
@@ -490,14 +559,14 @@ mod tests {
         let t = fixture_with(|m| {
             m["raven"]["parts"][0]["z"] = json!(9); // tail now on top
         });
-        let (r, _) = load_art(t.path());
+        let (r, _) = load(t.path());
         assert_eq!(r.unwrap().parts.last().unwrap().name, "tail");
     }
 
     #[test]
     fn missing_dir_gives_none_both() {
         let t = tempfile::tempdir().unwrap();
-        let (r, b) = load_art(&t.path().join("nope"));
+        let (r, b) = load(&t.path().join("nope"));
         assert!(r.is_none() && b.is_none());
     }
 
@@ -506,7 +575,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
         std::fs::write(t.path().join("branch/middle.png"), b"not a png").unwrap();
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_some());
         assert!(b.is_none());
     }
@@ -516,7 +585,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         write_fixture(t.path());
         std::fs::remove_file(t.path().join("raven/head.png")).unwrap();
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
     }
@@ -526,7 +595,7 @@ mod tests {
         let t = fixture_with(|m| {
             m["raven"]["parts"].as_array_mut().unwrap().pop(); // no wing_near
         });
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
     }
@@ -534,13 +603,13 @@ mod tests {
     #[test]
     fn duplicate_z_rejected() {
         let t = fixture_with(|m| m["raven"]["parts"][1]["z"] = json!(0));
-        assert!(load_art(t.path()).0.is_none());
+        assert!(load(t.path()).0.is_none());
     }
 
     #[test]
     fn unknown_or_duplicate_part_name_rejected() {
         let t = fixture_with(|m| m["raven"]["parts"][1]["name"] = json!("tail"));
-        assert!(load_art(t.path()).0.is_none());
+        assert!(load(t.path()).0.is_none());
     }
 
     #[test]
@@ -549,7 +618,7 @@ mod tests {
             m["raven"]["parts"][3]["accent_mask"] = json!("raven/body_accent.png");
         });
         png(&t.path().join("raven/body_accent.png"), 21, 30);
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
     }
@@ -559,7 +628,7 @@ mod tests {
         let t = fixture_with(|m| {
             m["branch"]["middle"]["centreline"] = json!([[0, 26], [20, 25], [20, 24], [40, 24]]);
         });
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_some());
         assert!(b.is_none());
     }
@@ -567,19 +636,19 @@ mod tests {
     #[test]
     fn polyline_too_short_or_not_spanning_rejected() {
         let t = fixture_with(|m| m["branch"]["tip"]["perch"] = json!([[0, 8]]));
-        assert!(load_art(t.path()).1.is_none());
+        assert!(load(t.path()).1.is_none());
         let t = fixture_with(|m| m["branch"]["tip"]["perch"] = json!([[0, 8], [30, 4]]));
-        assert!(load_art(t.path()).1.is_none());
+        assert!(load(t.path()).1.is_none());
     }
 
     #[test]
     fn height_out_of_range_rejected() {
         for h in [0, 97] {
             let t = fixture_with(|m| m["branch"]["height"] = json!(h));
-            assert!(load_art(t.path()).1.is_none(), "height {h}");
+            assert!(load(t.path()).1.is_none(), "height {h}");
         }
         let t = fixture_with(|m| m["branch"]["height"] = json!(96));
-        assert!(load_art(t.path()).1.is_some());
+        assert!(load(t.path()).1.is_some());
     }
 
     /// A real, loadable PNG sits outside the art dir; only the path guard
@@ -593,7 +662,7 @@ mod tests {
         let mut m = manifest();
         m["raven"]["parts"][0]["file"] = json!(file_for(&outside));
         write_manifest(&dir, &m);
-        load_art(&dir)
+        load(&dir)
     }
 
     #[test]
@@ -626,10 +695,10 @@ mod tests {
     #[test]
     fn bad_version_or_json_gives_none_both() {
         let t = fixture_with(|m| m["version"] = json!(2));
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none() && b.is_none());
         std::fs::write(t.path().join("parts.json"), "{ nope").unwrap();
-        let (r, b) = load_art(t.path());
+        let (r, b) = load(t.path());
         assert!(r.is_none() && b.is_none());
     }
 
@@ -655,5 +724,87 @@ mod tests {
         std::fs::create_dir_all(xdg.path().join("yggdrasil-pet/art")).unwrap();
         let want = xdg.path().join("yggdrasil-pet/art");
         assert_eq!(art_dir_in(&c, Some(xdg.path().into()), Some(home.path().into())), Some(want));
+    }
+}
+
+#[cfg(test)]
+mod per_raven_tests {
+    use super::*;
+    use crate::art::sprite_fixture;
+    use serde_json::json;
+
+    /// Fixture art on disk with the manifest's `raven` section moved by `f`.
+    fn dir_with(f: impl FnOnce(&mut Value)) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        sprite_fixture::write(t.path());
+        let p = t.path().join("parts.json");
+        let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        f(&mut m);
+        std::fs::write(&p, serde_json::to_string(&m).unwrap()).unwrap();
+        t
+    }
+
+    fn split(m: &mut Value) {
+        let r = m.as_object_mut().unwrap().remove("raven").unwrap();
+        m["huginn"] = r.clone();
+        m["muninn"] = r;
+    }
+
+    #[test]
+    fn shared_raven_gives_both_ravens_the_art() {
+        let t = dir_with(|_| {});
+        let (r, _) = load_art(t.path());
+        let (h, m) = (r.huginn.expect("huginn"), r.muninn.expect("muninn"));
+        assert_eq!(h.beak_tip, m.beak_tip);
+        assert_eq!(h.parts.len(), 6);
+        assert_eq!(m.parts.len(), 6);
+    }
+
+    #[test]
+    fn per_raven_sections_load_separately() {
+        let t = dir_with(|m| {
+            split(m);
+            m["muninn"]["beak_tip"] = json!([12, -18]);
+        });
+        let (r, _) = load_art(t.path());
+        assert_eq!(r.huginn.expect("huginn").beak_tip, (11.0, -17.0));
+        assert_eq!(r.muninn.expect("muninn").beak_tip, (12.0, -18.0));
+    }
+
+    #[test]
+    fn raven_beside_per_raven_is_rejected() {
+        let t = dir_with(|m| {
+            let r = m["raven"].clone();
+            m["huginn"] = r;
+        });
+        let (r, b) = load_art(t.path());
+        assert!(r.huginn.is_none() && r.muninn.is_none());
+        assert!(b.is_none(), "this fixture has no branch section either");
+    }
+
+    #[test]
+    fn one_per_raven_section_leaves_the_other_procedural() {
+        let t = dir_with(|m| {
+            split(m);
+            m.as_object_mut().unwrap().remove("muninn");
+        });
+        let (r, _) = load_art(t.path());
+        assert!(r.huginn.is_some() && r.muninn.is_none());
+    }
+
+    #[test]
+    fn each_raven_validates_alone() {
+        let t = dir_with(|m| {
+            split(m);
+            m["muninn"]["parts"].as_array_mut().unwrap().pop(); // no wing_near
+        });
+        let (r, _) = load_art(t.path());
+        assert!(r.huginn.is_some() && r.muninn.is_none());
+    }
+
+    #[test]
+    fn messages_name_the_raven() {
+        assert_eq!(missing_raven_message(Path::new("/a"), "muninn"), "yggd: art /a: no \"muninn\" section; using procedural muninn");
+        assert!(!missing_raven_message(Path::new("/a"), "muninn").contains('\n'));
     }
 }

@@ -240,7 +240,7 @@ pub(crate) fn overlay_window(
 }
 
 impl Perch {
-    pub fn new(app: &gtk::Application, raven_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Perch {
+    pub fn new(app: &gtk::Application, huginn_skin: Rc<dyn RavenSkin>, muninn_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Perch {
         // Top, not Overlay: notification toasts live on Overlay and must draw
         // over the branch. The perch hides for fullscreen windows anyway.
         let window = overlay_window(app, "yggdrasil-perch", "yggd-perch", Layer::Top);
@@ -265,7 +265,7 @@ impl Perch {
             palette: Palette::fallback_cybr(),
             view: None,
             focus: String::new(),
-            scene: Scene::new(raven_skin, branch_skin),
+            scene: Scene::new(huginn_skin, muninn_skin, branch_skin),
             fps_active: Config::default().fps_active,
             fps_idle: Config::default().fps_idle,
             changed_at: Instant::now(),

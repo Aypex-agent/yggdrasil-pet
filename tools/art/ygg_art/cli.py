@@ -44,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out_dir")
 
     p = sub.add_parser("pack", help="write and validate the final art directory")
-    p.add_argument("--raven", required=True)
+    p.add_argument("--raven", help="one raven set both ravens share")
+    p.add_argument("--huginn", help="Huginn's own set (with --muninn; not with --raven)")
+    p.add_argument("--muninn", help="Muninn's own set")
     p.add_argument("--branch", required=True)
     p.add_argument("--out", required=True)
 
@@ -64,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
             tip, base = (int(v) for v in a.cuts.split(","))
             branch(a.input, a.out_dir, (tip, base), a.height, a.force)
         elif a.cmd == "pack":
-            pack(a.raven, a.branch, a.out)
+            pack(a.raven, a.branch, a.out, huginn_dir=a.huginn, muninn_dir=a.muninn)
             print(f"art set written and validated: {a.out}")
     except (SeamError, PackError) as e:
         print(f"ygg-art {a.cmd}: {e}", file=sys.stderr)

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from ygg_art.cli import main
 from ygg_art.pack import PackError, pack, validate
 
 NAMES = ["tail", "wing_far", "legs", "body", "head", "wing_near"]
@@ -14,8 +15,8 @@ def png(path, w, h, mode="RGBA"):
     Image.new(mode, (w, h), (10, 20, 30, 255) if mode == "RGBA" else (10, 20, 30)).save(path)
 
 
-def inputs(tmp_path, mask_size=(8, 6)):
-    rv = tmp_path / "rv"
+def raven_dir(tmp_path, name="rv", mask_size=(8, 6), beak=(29, -25)):
+    rv = tmp_path / name
     parts = []
     for i, n in enumerate(NAMES):
         png(rv / f"{n}.png", 8, 6)
@@ -23,7 +24,12 @@ def inputs(tmp_path, mask_size=(8, 6)):
                       "eye_mask": None, "accent_mask": None})
     png(rv / "head_eye.png", *mask_size)
     parts[4]["eye_mask"] = "head_eye.png"
-    (rv / "parts.json").write_text(json.dumps({"raven": {"parts": parts, "beak_tip": [29, -25]}}))
+    (rv / "parts.json").write_text(json.dumps({"raven": {"parts": parts, "beak_tip": list(beak)}}))
+    return rv
+
+
+def inputs(tmp_path, mask_size=(8, 6)):
+    rv = raven_dir(tmp_path, mask_size=mask_size)
     br = tmp_path / "br"
     doc = {"height": 48}
     for s, w in (("tip", 90), ("middle", 80), ("base", 50)):
@@ -97,3 +103,75 @@ def test_pack_rejects_tip_narrower_than_middle(tmp_path):
     (br / "branch.json").write_text(json.dumps(doc))
     with pytest.raises(PackError, match=r"tip \(70 px\) .* middle \(80 px\)"):
         pack(rv, br, tmp_path / "art")
+
+
+def per_raven(tmp_path, **kw):
+    rv, br = inputs(tmp_path)
+    hu = raven_dir(tmp_path, "hu", beak=(31, -26))
+    mu = raven_dir(tmp_path, "mu", beak=(33, -27))
+    out = tmp_path / "art"
+    pack(None, br, out, huginn_dir=hu, muninn_dir=mu, **kw)
+    return out
+
+
+def test_pack_per_raven_roundtrip(tmp_path):
+    out = per_raven(tmp_path)
+    doc = json.loads((out / "parts.json").read_text())
+    assert "raven" not in doc
+    assert doc["huginn"]["beak_tip"] == [31, -26] and doc["muninn"]["beak_tip"] == [33, -27]
+    assert doc["huginn"]["parts"][4]["file"] == "huginn/head.png"
+    assert doc["muninn"]["parts"][4]["eye_mask"] == "muninn/head_eye.png"
+    assert (out / "huginn/head.png").is_file() and (out / "muninn/head.png").is_file()
+    validate(out)
+
+
+def test_pack_one_raven_only_is_valid(tmp_path):
+    rv, br = inputs(tmp_path)
+    out = tmp_path / "art"
+    pack(None, br, out, huginn_dir=rv)
+    doc = json.loads((out / "parts.json").read_text())
+    assert "huginn" in doc and "muninn" not in doc and "raven" not in doc
+    validate(out)
+
+
+def test_pack_raven_with_per_raven_is_an_error(tmp_path):
+    rv, br = inputs(tmp_path)
+    with pytest.raises(PackError, match="--raven"):
+        pack(rv, br, tmp_path / "art", huginn_dir=rv, muninn_dir=rv)
+    with pytest.raises(PackError, match="--raven"):
+        pack(rv, br, tmp_path / "art2", muninn_dir=rv)
+
+
+def test_pack_needs_some_raven(tmp_path):
+    _, br = inputs(tmp_path)
+    with pytest.raises(PackError, match="--raven"):
+        pack(None, br, tmp_path / "art")
+
+
+def test_validate_rejects_raven_beside_per_raven(tmp_path):
+    out = per_raven(tmp_path)
+    doc = json.loads((out / "parts.json").read_text())
+    doc["raven"] = doc["huginn"]
+    (out / "parts.json").write_text(json.dumps(doc))
+    with pytest.raises(PackError, match="raven.*huginn"):
+        validate(out)
+
+
+def test_validate_checks_each_raven_independently(tmp_path):
+    out = per_raven(tmp_path)
+    doc = json.loads((out / "parts.json").read_text())
+    doc["muninn"]["parts"].pop()
+    (out / "parts.json").write_text(json.dumps(doc))
+    with pytest.raises(PackError, match="muninn.*exactly"):
+        validate(out)
+
+
+def test_cli_pack_per_raven_and_conflict(tmp_path, capsys):
+    rv, br = inputs(tmp_path)
+    hu = raven_dir(tmp_path, "hu")
+    mu = raven_dir(tmp_path, "mu")
+    out = tmp_path / "art"
+    assert main(["pack", "--huginn", str(hu), "--muninn", str(mu), "--branch", str(br), "--out", str(out)]) == 0
+    validate(out)
+    assert main(["pack", "--raven", str(rv), "--huginn", str(hu), "--branch", str(br), "--out", str(tmp_path / "x")]) == 1
+    assert "--raven" in capsys.readouterr().err

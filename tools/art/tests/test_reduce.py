@@ -44,10 +44,16 @@ def test_reduce_masks_from_reserved(tmp_path):
     assert eye.shape == sprite.shape == acc.shape
     assert eye[13, 13, 3] == 255 and acc[22, 8, 3] == 255
     assert eye[..., 3].sum() // 255 == 36 and acc[..., 3].sum() // 255 == 25
-    assert tuple(sprite[13, 13]) == (3, 4, 8, 255)
-    assert tuple(sprite[22, 8]) == (3, 4, 8, 255)
+    # The sprite keeps the masked pixels as their own palette colours.
+    assert tuple(sprite[13, 13]) == (255, 0, 64, 255)
+    assert tuple(sprite[22, 8]) == (0, 184, 204, 255)
+    # Reserved colours appear only under a mask: blended strays go dark.
     pal = pal_rgb()
-    assert "eye" not in {pal[tuple(int(v) for v in p[:3])] for p in sprite[sprite[..., 3] == 255]}
+    masked = (eye[..., 3] == 255) | (acc[..., 3] == 255)
+    stray = sprite[(sprite[..., 3] == 255) & ~masked]
+    assert not {"eye", "accent"} & {pal[tuple(int(v) for v in p[:3])] for p in stray}
+    for m, name in ((eye, "eye"), (acc, "accent")):
+        assert {pal[tuple(int(v) for v in p[:3])] for p in sprite[m[..., 3] == 255]} == {name}
 
 
 def dot_sheet(tmp_path, scale_in, dots):
@@ -67,7 +73,7 @@ def test_reduce_small_misaligned_eye_survives(tmp_path):
     # 5x5 eye at an odd offset, 1/8 scale: blends to a near-plume colour, still masked.
     sprite, eye = dot_sheet(tmp_path, 0.125, [(9, 11, 5, (255, 0, 64))])
     assert eye[1, 1, 3] == 255 and (eye[..., 3] == 255).sum() == 1
-    assert tuple(sprite[1, 1]) == (3, 4, 8, 255)
+    assert tuple(sprite[1, 1]) == (255, 0, 64, 255)
 
 
 def test_reduce_stray_pixel_is_not_a_mask(tmp_path):
@@ -114,7 +120,7 @@ def test_reduce_round_eye_split_over_four_cells_survives(tmp_path):
     assert len(on) == 1
     y, x = on[0]
     assert (y, x) in {(1, 1), (1, 2), (2, 1), (2, 2)}
-    assert tuple(sprite[y, x]) == (3, 4, 8, 255)
+    assert tuple(sprite[y, x]) == (255, 0, 64, 255)
 
 
 def test_reduce_small_eye_split_over_four_cells_survives(tmp_path):

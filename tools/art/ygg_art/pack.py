@@ -47,18 +47,10 @@ def _polyline(v, what: str, width: float) -> None:
         raise PackError(f"{what}: must span the slice width 0..{width}")
 
 
-def validate(root: str | Path) -> None:
-    root = Path(root)
-    try:
-        doc = json.loads((root / "parts.json").read_text())
-    except Exception as e:  # noqa: BLE001
-        raise PackError(f"parts.json: {e}") from e
-    if doc.get("version") != 1:
-        raise PackError(f"parts.json: unsupported version {doc.get('version')!r}")
-    raven = doc.get("raven") or {}
+def _validate_raven(root: Path, raven: dict, label: str) -> None:
     parts = raven.get("parts")
     if not isinstance(parts, list):
-        raise PackError("raven.parts: expected an array")
+        raise PackError(f"{label}.parts: expected an array")
     for p in parts:
         name = p.get("name")
         if not isinstance(p.get("z"), int) or isinstance(p.get("z"), bool):
@@ -76,11 +68,26 @@ def validate(root: str | Path) -> None:
             if mi.size != im.size:
                 raise PackError(f"{name}.{key}: {mi.size} but the part is {im.size}")
     if sorted(p.get("name") for p in parts) != sorted(RAVEN_PARTS):
-        raise PackError(f"raven parts must be exactly {RAVEN_PARTS}")
+        raise PackError(f"{label} parts must be exactly {RAVEN_PARTS}")
     zs = [p["z"] for p in parts]
     if len(set(zs)) != len(zs):
-        raise PackError("raven part z values must be unique")
-    _pair(raven.get("beak_tip"), "raven.beak_tip")
+        raise PackError(f"{label} part z values must be unique")
+    _pair(raven.get("beak_tip"), f"{label}.beak_tip")
+
+
+def validate(root: str | Path) -> None:
+    root = Path(root)
+    try:
+        doc = json.loads((root / "parts.json").read_text())
+    except Exception as e:  # noqa: BLE001
+        raise PackError(f"parts.json: {e}") from e
+    if doc.get("version") != 1:
+        raise PackError(f"parts.json: unsupported version {doc.get('version')!r}")
+    if "raven" in doc and ("huginn" in doc or "muninn" in doc):
+        raise PackError('"raven" cannot be combined with "huginn"/"muninn": use one shared set or two')
+    for key in ("raven", "huginn", "muninn"):
+        if key in doc:
+            _validate_raven(root, doc[key] or {}, key)
     br = doc.get("branch") or {}
     h = br.get("height")
     if not isinstance(h, (int, float)) or isinstance(h, bool):
@@ -106,13 +113,10 @@ def _copy_rgba(src: Path, dst: Path) -> None:
     Image.open(src).convert("RGBA").save(dst)
 
 
-def pack(raven_dir: str | Path, branch_dir: str | Path, out: str | Path) -> None:
-    """RAVEN_DIR holds parts.json (raven section: parts, beak_tip; file paths
-    relative to it) and the PNGs; BRANCH_DIR holds branch.json from `branch`."""
-    raven_dir, branch_dir, out = Path(raven_dir), Path(branch_dir), Path(out)
+def _pack_raven(raven_dir: Path, out: Path, sub: str) -> dict:
+    """Copy one raven's PNGs to OUT/SUB and return its manifest section."""
     rv = json.loads((raven_dir / "parts.json").read_text())
     rv = rv.get("raven", rv)
-    br = json.loads((branch_dir / "branch.json").read_text())
     parts = []
     for p in rv["parts"]:
         q = dict(p)
@@ -124,14 +128,30 @@ def pack(raven_dir: str | Path, branch_dir: str | Path, out: str | Path) -> None
             r = PurePosixPath(rel)
             if r.is_absolute() or ".." in r.parts:
                 raise PackError(f"{rel}: path must stay inside the raven directory")
-            _copy_rgba(raven_dir / rel, out / "raven" / rel)
-            q[key] = f"raven/{rel}"
+            _copy_rgba(raven_dir / rel, out / sub / rel)
+            q[key] = f"{sub}/{rel}"
         parts.append(q)
-    doc = {
-        "version": 1,
-        "raven": {"parts": parts, "beak_tip": rv["beak_tip"]},
-        "branch": {"height": br["height"]},
-    }
+    return {"parts": parts, "beak_tip": rv["beak_tip"]}
+
+
+def pack(raven_dir: str | Path | None, branch_dir: str | Path, out: str | Path, *,
+         huginn_dir: str | Path | None = None, muninn_dir: str | Path | None = None) -> None:
+    """Each raven directory holds parts.json (parts, beak_tip; file paths
+    relative to it) and the PNGs. RAVEN_DIR is one set both ravens share;
+    HUGINN_DIR and/or MUNINN_DIR give each its own art (a missing one is
+    drawn procedurally). The two styles cannot be mixed. BRANCH_DIR holds
+    branch.json from `branch`."""
+    if raven_dir is not None and (huginn_dir is not None or muninn_dir is not None):
+        raise PackError("--raven cannot be combined with --huginn/--muninn")
+    if raven_dir is None and huginn_dir is None and muninn_dir is None:
+        raise PackError("give --raven (shared) or --huginn and/or --muninn")
+    branch_dir, out = Path(branch_dir), Path(out)
+    br = json.loads((branch_dir / "branch.json").read_text())
+    doc: dict = {"version": 1}
+    for key, d in (("raven", raven_dir), ("huginn", huginn_dir), ("muninn", muninn_dir)):
+        if d is not None:
+            doc[key] = _pack_raven(Path(d), out, key)
+    doc["branch"] = {"height": br["height"]}
     for s in ("tip", "middle", "base"):
         _copy_rgba(branch_dir / br[s]["file"], out / "branch" / br[s]["file"])
         doc["branch"][s] = {**br[s], "file": f"branch/{br[s]['file']}"}

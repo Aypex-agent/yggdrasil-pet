@@ -486,7 +486,7 @@ mod tests {
         use crate::draw::sprite_raven::SpriteRaven;
         let t = tempfile::tempdir().unwrap();
         sprite_fixture::write(t.path());
-        let art = load_art(t.path()).0.expect("fixture raven loads");
+        let art = load_art(t.path()).0.huginn.expect("fixture raven loads");
         let pivot = art.parts.iter().find(|p| p.name == "head").unwrap().pivot;
         let beak = art.beak_tip;
         let skin = SpriteRaven::new(art);

@@ -18,7 +18,8 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
 - `reduce --scale S [--palette PATH] IN_DIR OUT_DIR`: one box
   downscale, alpha cut at 128, nearest-colour quantise to the palette (no
   dithering). The reserved `eye` / `accent` colours become `*_eye.png` /
-  `*_accent.png` masks and are painted `dark` in the sprite: a pixel is masked
+  `*_accent.png` masks, and the sprite keeps those pixels in their own palette
+  colours (red eye, cyan accent), so the art shows them at rest: a pixel is masked
   when a quarter of it is the reserved colour, and a blob of 4+ source pixels
   that no pixel covers that well (an eye split over a cell corner) keeps one
   mask pixel where it covers most. Pixels near the cutout key are never taken
@@ -31,9 +32,12 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
   or perch differ by more than 2 px between x=0 and x=width. Both are reported.
   The tip cut must be at least one middle tile wide (`TIP_END >= BASE_START -
   TIP_END`); this fails even with `--force`.
-- `pack --raven DIR --branch DIR --out assets/art`: writes `parts.json`,
-  validates it the way `crates/yggd/src/art.rs` does, and copies the PNGs
-  (always as RGBA).
+- `pack (--raven DIR | --huginn DIR [--muninn DIR] | --muninn DIR) --branch DIR --out assets/art`:
+  writes `parts.json`, validates it the way `crates/yggd/src/art.rs` does, and
+  copies the PNGs (always as RGBA). `--raven` is one set both ravens share
+  (files go under `raven/`); `--huginn` and `--muninn` give each its own art
+  (under `huginn/` and `muninn/`; one alone leaves the other procedural).
+  `--raven` together with either of the others is an error.
 
 Polylines follow the art format: y is measured from the slice image's bottom
 edge, upward negative (`y = row - image_height`), sampled every 4 px and ending
@@ -67,7 +71,7 @@ the feet are at (32, 56.25):
   (43 − 32, 34.25 − 56.25) = (11, −22);
 - the beak tip at sheet pixel (976, 500) gives `beak_tip` (29, −25).
 
-The raven directory given to `pack` holds the reduced PNGs plus a `parts.json`
+Each raven directory given to `pack` holds the reduced PNGs plus a `parts.json`
 with `{"raven": {"parts": [{name, file, origin, pivot, z, eye_mask, accent_mask}],
 "beak_tip": [x, y]}}`, the files being relative to that directory. The branch
 directory is the output of `branch`.
