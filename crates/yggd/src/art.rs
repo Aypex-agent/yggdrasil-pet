@@ -64,6 +64,16 @@ fn art_dir_in(config: &Config, xdg_data: Option<PathBuf>, home: Option<PathBuf>)
     candidates.into_iter().flatten().find(|p| p.is_dir())
 }
 
+/// Logged when no art directory is found.
+pub const NO_ART_MESSAGE: &str = "yggd: no art directory found; using procedural raven and branch";
+
+/// One line when the config names an `art_dir` that is not a directory
+/// (the search then falls through to the default locations).
+pub fn config_art_dir_warning(config: &Config) -> Option<String> {
+    let p = config.art_dir.as_ref().filter(|p| !p.is_dir())?;
+    Some(format!("yggd: config art_dir {} is not a directory; ignoring it", p.display()))
+}
+
 /// Load both halves of the set in `dir`. Each half fails alone.
 pub fn load_art(dir: &Path) -> (Option<RavenArt>, Option<BranchArt>) {
     let manifest = match read_manifest(dir) {
@@ -394,10 +404,45 @@ mod tests {
         assert!(load_art(t.path()).1.is_some());
     }
 
+    /// A real, loadable PNG sits outside the art dir; only the path guard
+    /// can reject a manifest that points at it.
+    fn escape_case(file_for: impl FnOnce(&Path) -> String) -> (Option<RavenArt>, Option<BranchArt>) {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("art");
+        write_fixture(&dir);
+        let outside = parent.path().join("outside.png");
+        png(&outside, 20, 30);
+        let mut m = manifest();
+        m["raven"]["parts"][0]["file"] = json!(file_for(&outside));
+        write_manifest(&dir, &m);
+        load_art(&dir)
+    }
+
     #[test]
     fn path_escaping_the_art_dir_rejected() {
-        let t = fixture_with(|m| m["raven"]["parts"][0]["file"] = json!("../outside.png"));
-        assert!(load_art(t.path()).0.is_none());
+        let (r, b) = escape_case(|_| "../outside.png".to_owned());
+        assert!(r.is_none());
+        assert!(b.is_some());
+    }
+
+    #[test]
+    fn absolute_path_rejected() {
+        let (r, b) = escape_case(|p| p.to_str().unwrap().to_owned());
+        assert!(r.is_none());
+        assert!(b.is_some());
+    }
+
+    #[test]
+    fn explicit_art_dir_that_is_not_a_directory_warns() {
+        let t = tempfile::tempdir().unwrap();
+        let bad = t.path().join("typo");
+        let c = Config { art_dir: Some(bad.clone()), ..Config::default() };
+        let w = config_art_dir_warning(&c).expect("warns");
+        assert!(w.contains(bad.to_str().unwrap()) && !w.contains('\n'));
+        let ok = Config { art_dir: Some(t.path().into()), ..Config::default() };
+        assert_eq!(config_art_dir_warning(&ok), None);
+        assert_eq!(config_art_dir_warning(&Config::default()), None);
+        assert!(!NO_ART_MESSAGE.contains('\n'));
     }
 
     #[test]

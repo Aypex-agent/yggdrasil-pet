@@ -219,16 +219,25 @@ fn main() -> glib::ExitCode {
         std::mem::forget(app.hold());
         let config = load_config();
         // Tasks 4 and 5 build sprite skins from this; until then it only logs.
-        let _art = art::art_dir(&config).map(|dir| {
-            let (raven, branch) = art::load_art(&dir);
-            eprintln!(
-                "yggd: art {}: raven {}, branch {}",
-                dir.display(),
-                if raven.is_some() { "loaded" } else { "procedural" },
-                if branch.is_some() { "loaded" } else { "procedural" },
-            );
-            (raven, branch)
-        });
+        if let Some(w) = art::config_art_dir_warning(&config) {
+            eprintln!("{w}");
+        }
+        let _art = match art::art_dir(&config) {
+            Some(dir) => {
+                let (raven, branch) = art::load_art(&dir);
+                eprintln!(
+                    "yggd: art {}: raven {}, branch {}",
+                    dir.display(),
+                    if raven.is_some() { "loaded" } else { "procedural" },
+                    if branch.is_some() { "loaded" } else { "procedural" },
+                );
+                (raven, branch)
+            }
+            None => {
+                eprintln!("{}", art::NO_ART_MESSAGE);
+                (None, None)
+            }
+        };
         let raven_skin: Rc<dyn RavenSkin> = Rc::new(ProceduralRaven);
         let perch = Perch::new(app, raven_skin.clone(), Rc::new(ProceduralBranch));
         perch.set_config(&config, debug);
