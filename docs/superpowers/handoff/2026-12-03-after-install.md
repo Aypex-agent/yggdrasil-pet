@@ -44,3 +44,20 @@ Not testable here: suspend, DPMS and hotplug. The user's screen never sleeps; re
 - 8 AskUserQuestion: DOES trigger a summons. No mapping change needed.
 - 9 Lanes: done. Measured from the bar screenshot: gaps x=361-715 and 1116-1320 on DP-1, set in the live config and checked with `yggd --debug` (the red lane tint matches the gaps). `may_enter_bar` now requires the whole wingspan (HALF_SPAN 30 px) inside the lane, so the config holds true gap edges; revisit HALF_SPAN when the sprite art changes the raven's size.
 - Next, per the user: finish and merge `feat/mvp` first, then the raven art plan (the spec now includes the peck idea).
+
+## Raven art: Tasks 1-7 merged (2026-12-03, afternoon)
+- The plan is `docs/superpowers/plans/2026-12-03-raven-art.md`. Tasks 1-7 were merged into `main` (6671681), pushed, and installed.
+  - The service runs the new build with the procedural look, because there is no art yet.
+  - CPU while the ravens move is ~2.1% of a core, down from ~2.6%: moving frames are timer-paced, no longer driven by the 165 Hz frame clock.
+- The ledger is `.superpowers/sdd/2026-12-03-raven-art/progress.md`. It is git-ignored and has every ruling and deferred minor; keep it until Task 9 is done.
+- **Next, live with the user (GPU, working hours):**
+  0. A small builder task first: require `tip_w ≥ mid_w` in the Rust loader and in `ygg-art` validation. At exact multiples of the middle tile, drop one whole tile so a full tip shows. Without this, a short tip vanishes at about 60% of widths, because the layout keeps every join native and crops the tip from its left.
+  1. Task 8: ComfyUI setup and workflows. Check disk space first; the Qwen-Image-Edit fp8 set is about 20 GB or more.
+  2. Task 9: hero contact sheet (the user picks), parts sheet, cut and reduce, branch slices, pack, then live review in the running perch, including a repeat summons to see the peck.
+- **Watch items at Task 9:**
+  - whether breathing shimmers by a pixel row (nearest filter with fractional stretch);
+  - flare (facing 0, sx 0.75) dropping sprite columns;
+  - the cyber layer floating off a thin tip;
+  - the eye-mask coverage (0.25);
+  - the tap flash's ~49 ms visibility (`FLASH_THRESHOLD`).
+- A permission classifier refused a subagent's `grim` + `ygg-emit` live check. Plan the live checks as controller and user steps.
