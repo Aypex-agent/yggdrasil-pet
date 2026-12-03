@@ -7,10 +7,22 @@ from pathlib import Path
 
 import numpy as np
 
+# The flat background colour sheets are generated on, and how far (RGB
+# distance) a pixel may stray from it and still be background. Nothing in the
+# palette is near it.
+KEY = "#ff00ff"
+KEY_TOL = 60.0
+
 
 def hex_rgb(h: str) -> tuple[int, int, int]:
     h = h.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def near_key(rgb: np.ndarray, key: str = KEY, tol: float = KEY_TOL) -> np.ndarray:
+    """True where an (..., 3) RGB array is within `tol` of the key colour."""
+    d = rgb[..., :3].astype(np.float64) - np.array(hex_rgb(key), dtype=np.float64)
+    return np.sqrt((d**2).sum(axis=-1)) <= tol
 
 
 def load_palette(path: str | Path) -> list[tuple[str, tuple[int, int, int]]]:

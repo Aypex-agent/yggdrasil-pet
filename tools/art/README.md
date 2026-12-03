@@ -11,13 +11,15 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
 - `control --out PATH`: 1024x1024 ControlNet silhouette of a corvid (black on
   white, facing right, 16x raven units, feet at (512, 900)).
 - `contact --out PATH IMG...`: labelled grid (1, 2, 3, ...) to pick candidates.
-- `cutout --key '#ff00ff' --tol 60 --out DIR SHEET`: keys the background from the
-  border, erodes the alpha 1 px, keeps 8-connected parts of 400 px or more, and
-  writes `DIR/part_N.png` plus `DIR/parts.draft.json` (bounding boxes).
+- `cutout --key '#ff00ff' --tol 60 --out DIR SHEET`: keys out every pixel within
+  `tol` of the key colour (enclosed pockets too, e.g. between the legs), erodes
+  the alpha 1 px, keeps 8-connected parts of 400 px or more, and writes
+  `DIR/part_N.png` plus `DIR/parts.draft.json` (bounding boxes).
 - `reduce --scale S [--palette tools/art/palette.json] IN_DIR OUT_DIR`: one box
   downscale, alpha cut at 128, nearest-colour quantise to the palette (no
   dithering). The reserved `eye` / `accent` colours become `*_eye.png` /
-  `*_accent.png` masks and are painted `dark` in the sprite.
+  `*_accent.png` masks and are painted `dark` in the sprite. Pixels near the
+  cutout key are never taken for a reserved colour.
 - `branch --cuts TIP_END,BASE_START --height 48 [--force] IN OUT_DIR`: slices the
   reduced branch, writes `seam_check.png` (middle tiled 3x) and `branch.json`
   (slices, perch and centreline). Fails (without `--force`) if the middle's first

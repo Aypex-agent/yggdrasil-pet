@@ -7,27 +7,21 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .common import hex_rgb, label
+from .common import label, near_key
 
 MIN_PART_PX = 400
 
 
 def cutout(sheet: str | Path, key: str, tol: float, out_dir: str | Path) -> list[dict]:
-    img = np.array(Image.open(sheet).convert("RGB")).astype(np.float64)
-    h, w, _ = img.shape
-    dist = np.sqrt(((img - np.array(hex_rgb(key), dtype=np.float64)) ** 2).sum(axis=2))
-    near = dist <= tol
-    # Background = key-coloured regions connected to the border.
-    lab, n = label(near, eight=False)
-    border = set(np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])).tolist())
-    border.discard(0)
-    bg = np.isin(lab, list(border)) if border else np.zeros_like(near)
-    alpha = ~bg
+    img = np.array(Image.open(sheet).convert("RGB"))
+    # Background = every key-coloured pixel, enclosed pockets (between legs,
+    # between primaries) included: nothing in the palette is near the key.
+    alpha = ~near_key(img, key, tol)
     # Erode 1 px (4-neighbourhood); the image edge counts as empty.
     p = np.pad(alpha, 1, constant_values=False)
     alpha = alpha & p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:]
     comp, count = label(alpha, eight=True)
-    rgba = np.dstack([img.astype(np.uint8), np.where(alpha, 255, 0).astype(np.uint8)])
+    rgba = np.dstack([img, np.where(alpha, 255, 0).astype(np.uint8)])
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     parts = []

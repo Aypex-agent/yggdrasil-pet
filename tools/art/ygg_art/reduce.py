@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .common import load_palette
+from .common import load_palette, near_key
 
 ALPHA_CUT = 128
 # Fraction of a downscaled pixel the reserved colour must cover to become a mask pixel.
@@ -30,7 +30,9 @@ def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image
     # still pure; box-blending first would mix it into its surroundings.
     src = np.array(rgba)
     src_idx = nearest(src)
-    src_opaque = src[..., 3] >= ALPHA_CUT
+    # Key-coloured strays are background the cutout missed, not eyes, even
+    # though the key's nearest palette entry is `eye`.
+    src_opaque = (src[..., 3] >= ALPHA_CUT) & ~near_key(src)
 
     def coverage(name: str) -> np.ndarray:
         m = (src_opaque & (src_idx == names.index(name))).astype(np.float32)

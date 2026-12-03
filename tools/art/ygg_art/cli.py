@@ -5,6 +5,7 @@ import argparse
 import sys
 
 from .branch import SeamError, branch
+from .common import KEY, KEY_TOL
 from .contact import contact
 from .control import control
 from .cutout import cutout
@@ -24,8 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("images", nargs="+")
 
     p = sub.add_parser("cutout", help="key out the background and split parts")
-    p.add_argument("--key", default="#ff00ff")
-    p.add_argument("--tol", type=float, default=60)
+    p.add_argument("--key", default=KEY)
+    p.add_argument("--tol", type=float, default=KEY_TOL)
     p.add_argument("--out", required=True)
     p.add_argument("sheet")
 

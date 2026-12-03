@@ -74,3 +74,19 @@ def test_reduce_stray_pixel_is_not_a_mask(tmp_path):
     sprite, eye = dot_sheet(tmp_path, 0.125, [(9, 11, 1, (255, 0, 64))])
     assert (eye[..., 3] == 255).sum() == 0
     assert tuple(sprite[1, 1]) == (76, 80, 94, 255)
+
+
+def test_reduce_near_key_is_not_an_eye(tmp_path):
+    # Key-coloured strays that escaped the cutout: magenta's nearest palette
+    # entry is `eye`, but it must not glow.
+    a = np.zeros((64, 64, 4), dtype=np.uint8)
+    a[:] = (76, 80, 94, 255)  # plume_mid
+    a[10, 10] = (255, 0, 255, 255)  # one pixel: a quarter of a 2x2 cell
+    a[40:48, 40:48] = (245, 10, 250, 255)  # a whole cell, near the key
+    d = tmp_path / "in"
+    d.mkdir()
+    Image.fromarray(a, "RGBA").save(d / "p.png")
+    out = tmp_path / "out"
+    reduce_dir(d, out, 0.5, PAL)
+    eye = np.array(Image.open(out / "p_eye.png"))
+    assert (eye[..., 3] == 255).sum() == 0
