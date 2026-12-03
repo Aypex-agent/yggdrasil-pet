@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub pad: i32,
@@ -11,6 +13,8 @@ pub struct Config {
     pub stale_thinking_s: u32,
     /// Seconds without an event before ToolExec shows as Idle.
     pub stale_tool_s: u32,
+    /// Directory holding the paper-doll art set; `None` searches the data dir.
+    pub art_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -24,6 +28,7 @@ impl Default for Config {
             ease_ms: 380,
             stale_thinking_s: 180,
             stale_tool_s: 600,
+            art_dir: None,
         }
     }
 }
@@ -71,6 +76,9 @@ impl Config {
         }
         if let Some(v) = uint("stale_tool_s") {
             c.stale_tool_s = v;
+        }
+        if let Some(v) = t.get("art_dir").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+            c.art_dir = Some(PathBuf::from(v));
         }
         if let Some(v) = t.get("lanes").and_then(lanes) {
             c.lanes = v;
@@ -129,6 +137,15 @@ mod tests {
         assert_eq!(Config::from_toml("ease_ms = 0\n").ease_ms, 0);
         assert_eq!(Config::from_toml("ease_ms = 300\n").ease_ms, 300);
         assert_eq!(Config::from_toml("ease_ms = -5\n").ease_ms, 380);
+    }
+
+    #[test]
+    fn config_art_dir() {
+        assert_eq!(Config::default().art_dir, None);
+        let c = Config::from_toml("art_dir = \"/x/art\"\n");
+        assert_eq!(c.art_dir, Some(PathBuf::from("/x/art")));
+        assert_eq!(Config::from_toml("art_dir = 3\n").art_dir, None);
+        assert_eq!(Config::from_toml("art_dir = \"\"\n").art_dir, None);
     }
 
     #[test]

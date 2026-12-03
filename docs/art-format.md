@@ -1,0 +1,51 @@
+# Art set format
+
+An art set is a directory holding `parts.json` and the PNG files it names
+(paths are relative to the directory and may not leave it). `yggd` looks for it
+at the config `art_dir`, then `$XDG_DATA_HOME/yggdrasil-pet/art`, then
+`~/.local/share/yggdrasil-pet/art`, and uses the first that exists. The raven
+and branch halves load independently; a half that fails validation logs
+`yggd: art <dir>: <reason>; using procedural <raven|branch>` once and is drawn
+procedurally.
+
+```json
+{ "version": 1,
+  "raven": { "parts": [ { "name": "tail", "file": "raven/tail.png", "origin": [-24, -16], "pivot": [-12, -6], "z": 0,
+                          "eye_mask": null, "accent_mask": null } ],
+             "beak_tip": [29, -25] },
+  "branch": { "height": 48,
+              "tip":    { "file": "branch/tip.png",    "centreline": [[0, 26], [40, 24]], "perch": [[0, 8], [40, 4]] },
+              "middle": { "file": "branch/middle.png", "centreline": [...], "perch": [...] },
+              "base":   { "file": "branch/base.png",   "centreline": [...], "perch": [...] } } }
+```
+
+## Coordinates
+
+All raven coordinates are in raven units (1 unit = 1 px at perch scale), facing
+right, with the feet at the origin and y up negative.
+
+## Raven
+
+- Exactly six parts, by `name`: `tail`, `wing_far`, `legs`, `body`, `head`,
+  `wing_near`. Each `z` is an integer and unique; parts draw in ascending `z`.
+- `origin` is where the PNG's top-left sits at rest. `pivot` is the joint the
+  part rotates about.
+- `eye_mask` and `accent_mask` are `null` or a PNG the same size as the part;
+  alpha 255 marks a mask pixel.
+- `beak_tip` is the beak's tip at rest.
+
+## Branch
+
+- `height` is a number in `1..=96`.
+- `tip`, `middle` and `base` are slices. Slice y is measured from the slice
+  image's bottom edge, upward negative. Slices sit on the band's bottom, so the
+  base may be taller than `height`.
+- `centreline` and `perch` are polylines in slice-local x: at least 2 points,
+  x strictly increasing, first x <= 0 and last x >= the slice image width.
+
+## Validation
+
+A failing check drops that half: wrong set of part names, duplicate `z`, a
+missing or unloadable file, a mask whose size differs from its part, a bad
+polyline, or `height` out of range. An unreadable `parts.json` or a `version`
+other than 1 drops both.

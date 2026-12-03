@@ -37,3 +37,8 @@ pub fn chamfer_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, cut: f64) {
         ],
     );
 }
+
+/// `a` at `t` = 0, `b` at `t` = 1.
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}

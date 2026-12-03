@@ -1,8 +1,14 @@
-//! Procedural actors: the branch and the two ravens.
+//! The perch scene: the branch and the two ravens. What they do lives here;
+//! how they look is a skin (`skin.rs`): procedural shapes or paper-doll art.
 
 pub mod branch;
+pub mod procedural_branch;
+pub mod procedural_raven;
 pub mod raven;
 pub mod shapes;
+pub mod skin;
+pub mod sprite_branch;
+pub mod sprite_raven;
 
 use gtk4::cairo::Context;
 use ygg_core::geometry::Rect;
@@ -10,8 +16,11 @@ use ygg_core::palette::Palette;
 use ygg_core::protocol::Actor;
 use ygg_core::session::PerchView;
 
+use std::rc::Rc;
+
 use branch::Branch;
 use raven::Raven;
+use skin::{BranchSkin, RavenSkin};
 
 /// What an actor sees each frame. `band` is in surface coordinates; actors
 /// draw in band coordinates (origin at the band's top-left).
@@ -23,10 +32,13 @@ pub struct SceneState {
     /// Seconds since the renderer last saw the state or lead change.
     pub t: f64,
     pub focused_on_attention: bool,
+    /// The branch's upper edge, left to right: where feet rest. `Scene`
+    /// fills it from the branch before the ravens update.
+    pub perch: Rc<[(f64, f64)]>,
 }
 
-/// One drawable, animated thing. Final art can replace the procedural actors
-/// by implementing this.
+/// One drawable, animated thing in the scene. Its look comes from a skin: a
+/// new look implements `RavenSkin` or `BranchSkin`, not this.
 pub trait SceneActor {
     fn update(&mut self, dt: f64, scene: &SceneState);
     fn draw(&self, cr: &Context, pal: &Palette);
@@ -51,14 +63,19 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new() -> Scene {
-        Scene { branch: Branch::new(), ravens: [Raven::new(Actor::Huginn), Raven::new(Actor::Muninn)] }
+    pub fn new(raven_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Scene {
+        Scene {
+            branch: Branch::new(branch_skin),
+            ravens: [Raven::new(Actor::Huginn, raven_skin.clone()), Raven::new(Actor::Muninn, raven_skin)],
+        }
     }
 
     pub fn update(&mut self, dt: f64, s: &SceneState) {
         self.branch.update(dt, s);
+        let mut s = s.clone();
+        s.perch = self.branch.perch_line();
         for r in &mut self.ravens {
-            r.update(dt, s);
+            r.update(dt, &s);
         }
     }
 
@@ -100,6 +117,8 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use procedural_branch::ProceduralBranch;
+    use procedural_raven::ProceduralRaven;
     use std::time::Instant;
     use ygg_core::protocol::EventKind;
 
@@ -110,6 +129,7 @@ mod tests {
             lanes: Vec::new(),
             t,
             focused_on_attention: false,
+            perch: Rc::from([]),
         }
     }
 
@@ -117,7 +137,7 @@ mod tests {
 
     #[test]
     fn scene_sleeps_only_when_nothing_moves() {
-        let mut s = Scene::new();
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         for n in 0..90 {
             s.update(FRAME, &state(EventKind::Idle, n as f64 * FRAME));
         }
@@ -125,7 +145,7 @@ mod tests {
         assert!(!s.is_animating());
         assert!(s.next_change().is_some_and(|d| d > 0.0));
         for k in [EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec] {
-            let mut s = Scene::new();
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
             for n in 0..30 {
                 s.update(FRAME, &state(k, n as f64 * FRAME));
                 assert_eq!(s.next_change(), None, "{k:?} frame {n}");
@@ -137,7 +157,7 @@ mod tests {
     /// the scene allows it. Returns, for every component of every actor's pose
     /// key (branch, then each raven), each distinct value and when it appeared.
     fn timeline(kind: EventKind, secs: f64, sleep: bool) -> Vec<Vec<(f64, i32)>> {
-        let mut s = Scene::new();
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         let mut t = 0.0;
         let mut out: Vec<Vec<(f64, i32)>> = Vec::new();
         s.update(0.0, &state(kind, t));
@@ -181,6 +201,135 @@ mod tests {
                     // countdown restarts from that late frame, so quirks drift
                     // a little; sleeping wakes on the change itself.
                     assert!((ta - tb).abs() <= 2.0 * FRAME, "{kind:?} key {n}: {ta:.3} vs {tb:.3}");
+                }
+            }
+        }
+    }
+
+    /// Profile: `cargo test --release -p yggd bench_frame_cost -- --ignored --nocapture`.
+    /// Mean microseconds per frame, split by part, on a 1910x96 offscreen band.
+    #[test]
+    #[ignore]
+    fn bench_frame_cost() {
+        use gtk4::cairo::{Context, Format, ImageSurface};
+        let pal = Palette::fallback_cybr();
+        let surface = ImageSurface::create(Format::ARgb32, 1910, 96).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        const N: u32 = 600;
+        type Mk = fn() -> Rc<dyn BranchSkin>;
+        let skins: [(&str, Mk); 2] = [
+            ("procedural", || Rc::new(ProceduralBranch)),
+            ("sprite", || Rc::new(sprite_branch::SpriteBranch::new(crate::art::sprite_fixture::branch_art()))),
+        ];
+        for ((name, mk), (kind, w)) in skins.into_iter().flat_map(|sk| {
+            [EventKind::Idle, EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec]
+                .into_iter()
+                .flat_map(move |k| [(k, 900), (k, 1910)])
+                .map(move |kw| (sk, kw))
+        }) {
+            let mut st = state(kind, 0.0);
+            st.band.w = w;
+            let mut s = Scene::new(Rc::new(ProceduralRaven), mk());
+            let (mut upd, mut body, mut branch, mut ravens) = (0.0, 0.0, 0.0, 0.0);
+            for n in 0..N {
+                st.t = n as f64 * FRAME;
+                let t = Instant::now();
+                s.update(FRAME, &st);
+                upd += t.elapsed().as_secs_f64();
+                cr.set_operator(gtk4::cairo::Operator::Clear);
+                let _ = cr.paint();
+                cr.set_operator(gtk4::cairo::Operator::Over);
+                let t = Instant::now();
+                s.branch.paint_body(&cr, &pal);
+                body += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                s.branch.draw(&cr, &pal);
+                branch += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                for r in &s.ravens {
+                    r.draw(&cr, &pal);
+                }
+                ravens += t.elapsed().as_secs_f64();
+            }
+            let us = |x: f64| x / N as f64 * 1e6;
+            println!(
+                "{name} {kind:?} w={w}: update {:.0} us, body blit {:.0} us, branch total {:.0} us (cyber {:.0}), ravens {:.0} us",
+                us(upd), us(body), us(branch), us(branch - body), us(ravens)
+            );
+        }
+    }
+
+    /// A sloped-middle branch (so each tile is a saw tooth, far from a
+    /// straight line) drawn offscreen: the vein rails must sit at centreline
+    /// y +/- 6 and not at the straight-line position. With `YGG_RENDER_DIR`
+    /// set, the renders are also written there for a look.
+    #[test]
+    fn cyber_layer_follows_the_art_centreline() {
+        use crate::art::sprite_fixture::{BASE_W, MID_W, MIDDLE, TIP_W, branch_art};
+        use gtk4::cairo::{Context, Format, ImageSurface};
+        let pal = Palette::fallback_cybr();
+        let bottom = 96.0;
+        for w in [950, 1910] {
+            let mut art = branch_art();
+            // A tall middle, so the rails ride over body, not empty band.
+            let tall = ImageSurface::create(Format::ARgb32, 100, 90).unwrap();
+            let c = Context::new(&tall).unwrap();
+            c.set_source_rgb(f64::from(MIDDLE.0) / 255.0, f64::from(MIDDLE.1) / 255.0, f64::from(MIDDLE.2) / 255.0);
+            c.paint().unwrap();
+            drop(c);
+            art.middle.image = tall;
+            art.middle.centreline = vec![(0.0, -60.0), (100.0, -30.0)];
+            let skin = Rc::new(sprite_branch::SpriteBranch::new(art));
+            let mut st = state(EventKind::Idle, 0.0);
+            st.band.w = w;
+            let mut s = Scene::new(Rc::new(ProceduralRaven), skin.clone());
+            s.update(FRAME, &st);
+            let mut surface = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+            let cr = Context::new(&surface).unwrap();
+            s.branch.draw(&cr, &pal);
+            drop(cr);
+            if let Some(dir) = std::env::var_os("YGG_RENDER_DIR") {
+                let mut f = std::fs::File::create(std::path::Path::new(&dir).join(format!("ygg-sprite-branch-{w}.png"))).unwrap();
+                surface.write_to_png(&mut f).unwrap();
+            }
+            let centre = skin.centreline(f64::from(w), branch::top(96.0), branch::height(96.0));
+            let straight = bottom - 24.0;
+            surface.flush();
+            let stride = surface.stride() as usize;
+            let data = surface.data().unwrap();
+            // Any pixel within +/-2 rows of `y` at column `x` that is not plain body.
+            let vein_near = |x: usize, y: f64| {
+                (-2..=2).any(|d| {
+                    let row = (y.round() as i32 + d) as usize;
+                    let i = row * stride + x * 4;
+                    let (r, g, b) = (data[i + 2], data[i + 1], data[i]);
+                    let diff = |a: u8, c: u8| i32::from(a).abs_diff(i32::from(c));
+                    diff(r, MIDDLE.0).max(diff(g, MIDDLE.1)).max(diff(b, MIDDLE.2)) > 30
+                })
+            };
+            // Columns inside even vein steps (rails at +/-6, flat from 128j + 12
+            // to 128j + 52) whose flat span lies wholly within one whole middle
+            // tile (a rail is straight between its vertices), 5..=45 into it,
+            // where the centreline is far from straight.
+            let tiles: Vec<f64> = sprite_branch::layout(f64::from(w), f64::from(TIP_W), f64::from(MID_W), f64::from(BASE_W))
+                .into_iter()
+                .filter(|p| p.0 == sprite_branch::SliceKind::Middle && p.2 == 0.0)
+                .map(|p| p.1)
+                .collect();
+            let cols: Vec<usize> = (0..w as usize)
+                .filter(|&x| (14..=50).contains(&(x % 128)))
+                .filter(|&x| {
+                    let flat = ((x / 128 * 128 + 12) as f64, (x / 128 * 128 + 52) as f64);
+                    tiles.iter().any(|&t| t <= flat.0 && flat.1 <= t + f64::from(MID_W) && (5.0..=45.0).contains(&(x as f64 - t)))
+                })
+                .collect();
+            assert!(cols.len() >= 20, "w={w}: only {} columns to check", cols.len());
+            for x in cols {
+                let cy = skin::y_at(&centre, x as f64);
+                assert!((cy - straight).abs() > 8.0, "w={w} x={x}: centreline too close to straight to tell");
+                for off in [-6.0, 6.0] {
+                    assert!(vein_near(x, cy + off), "w={w} x={x}: no vein at centre{off:+}");
+                    assert!(!vein_near(x, straight + off), "w={w} x={x}: vein at the straight position");
                 }
             }
         }

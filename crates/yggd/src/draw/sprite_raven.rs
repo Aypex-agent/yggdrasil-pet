@@ -1,0 +1,343 @@
+//! The raven drawn from paper-doll art parts: each part is a PNG painted
+//! nearest-neighbour, moved about its pivot; eyes and accents are masks
+//! filled with the live palette so a theme change recolours the art.
+
+use gtk4::cairo::{Context, Filter, ImageSurface, SurfacePattern};
+use ygg_core::palette::{Palette, mix};
+use ygg_core::protocol::Actor;
+
+use super::skin::{RavenMetrics, RavenPose, RavenSkin};
+use crate::art::{Part, RavenArt};
+
+/// Radians the near and far wing swing per unit of spread (negative: up).
+const WING_NEAR_SWING: f64 = -1.1;
+const WING_FAR_SWING: f64 = -0.9;
+/// Tail swing at the breathing amplitude (`stretch - 1 = 0.025`).
+const TAIL_SWING: f64 = 0.08;
+const BREATH_AMPLITUDE: f64 = 0.025;
+/// Head offset and growth at the bottom of a peck, in raven units.
+const PECK_DX: f64 = 3.0;
+const PECK_DY: f64 = 1.0;
+const PECK_GROW: f64 = 0.15;
+
+pub struct SpriteRaven {
+    art: RavenArt,
+}
+
+impl SpriteRaven {
+    pub fn new(art: RavenArt) -> SpriteRaven {
+        SpriteRaven { art }
+    }
+}
+
+/// Paint `img` with its top-left at `origin`, nearest-neighbour: as the
+/// source when `rgb` is `None`, else as a mask for that flat colour.
+fn blit(cr: &Context, img: &ImageSurface, origin: (f64, f64), rgb: Option<(f64, f64, f64)>) {
+    let pat = SurfacePattern::create(img);
+    pat.set_filter(Filter::Nearest);
+    cr.save().ok();
+    cr.translate(origin.0, origin.1);
+    match rgb {
+        None => {
+            let _ = cr.set_source(&pat);
+            let _ = cr.paint();
+        }
+        Some((r, g, b)) => {
+            cr.set_source_rgb(r, g, b);
+            let _ = cr.mask(&pat);
+        }
+    }
+    cr.restore().ok();
+}
+
+fn draw_part(cr: &Context, part: &Part, pose: &RavenPose, glow: (f64, f64, f64)) {
+    cr.save().ok();
+    let (px, py) = part.pivot;
+    cr.translate(px, py);
+    match part.name.as_str() {
+        "wing_near" => cr.rotate(WING_NEAR_SWING * pose.spread),
+        "wing_far" => cr.rotate(WING_FAR_SWING * pose.spread),
+        "head" => {
+            cr.translate(PECK_DX * pose.peck, PECK_DY * pose.peck);
+            cr.rotate(pose.head_tilt);
+            let grow = 1.0 + PECK_GROW * pose.peck;
+            cr.scale(grow, grow);
+        }
+        "tail" => cr.rotate(TAIL_SWING * (pose.stretch - 1.0) / BREATH_AMPLITUDE),
+        _ => {}
+    }
+    cr.translate(-px, -py);
+    blit(cr, &part.image, part.origin, None);
+    for mask in [&part.eye_mask, &part.accent_mask].into_iter().flatten() {
+        blit(cr, mask, part.origin, Some(glow));
+    }
+    cr.restore().ok();
+}
+
+impl RavenSkin for SpriteRaven {
+    fn draw(&self, cr: &Context, pal: &Palette, pose: &RavenPose) {
+        let sx = match pose.facing {
+            0 => 0.75,
+            f => f as f64,
+        };
+        let (idle, active) = match pose.who {
+            Actor::Muninn => (pal.muninn_idle, pal.muninn_active),
+            _ => (pal.huginn_idle, pal.huginn_active),
+        };
+        let glow = mix(idle, active, pose.glow);
+        cr.save().ok();
+        cr.translate(pose.x, pose.y);
+        cr.scale(sx, pose.stretch);
+        for part in &self.art.parts {
+            draw_part(cr, part, pose, (glow.0, glow.1, glow.2));
+        }
+        cr.restore().ok();
+    }
+
+    fn metrics(&self) -> RavenMetrics {
+        let parts = &self.art.parts;
+        let reach = |p: &Part| {
+            let (x, w) = (p.origin.0, f64::from(p.image.width()));
+            (x.abs()).max((x + w).abs())
+        };
+        RavenMetrics {
+            half_span: parts.iter().map(reach).fold(0.0, f64::max) + 1.0,
+            height: parts.iter().map(|p| -p.origin.1).fold(0.0, f64::max),
+            beak_tip: self.art.beak_tip,
+        }
+    }
+
+    fn beak_tip_at(&self, pose: &RavenPose) -> (f64, f64) {
+        // The head part's transform in `draw_part`, applied to the beak tip:
+        // shift by the peck, tilt and grow about the head's pivot; then the
+        // whole raven's stretch.
+        let (bx, by) = self.art.beak_tip;
+        let Some(head) = self.art.parts.iter().find(|p| p.name == "head") else {
+            return (bx, by * pose.stretch);
+        };
+        let (px, py) = head.pivot;
+        let grow = 1.0 + PECK_GROW * pose.peck;
+        let (dx, dy) = (grow * (bx - px), grow * (by - py));
+        let (sin, cos) = pose.head_tilt.sin_cos();
+        let x = px + PECK_DX * pose.peck + dx * cos - dy * sin;
+        let y = py + PECK_DY * pose.peck + dx * sin + dy * cos;
+        (x, y * pose.stretch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::{load_art, sprite_fixture as fx};
+    use gtk4::cairo::{Format, ImageSurface};
+    use ygg_core::palette::{Rgb, mix};
+    use ygg_core::protocol::Actor;
+
+    const W: i32 = 200;
+    const H: i32 = 120;
+
+    fn skin() -> (tempfile::TempDir, SpriteRaven) {
+        let t = tempfile::tempdir().unwrap();
+        fx::write(t.path());
+        let art = load_art(t.path()).0.expect("fixture raven loads");
+        (t, SpriteRaven::new(art))
+    }
+
+    fn pose() -> RavenPose {
+        RavenPose {
+            who: Actor::Huginn,
+            x: 100.0,
+            y: 100.0,
+            facing: 1,
+            stretch: 1.0,
+            head_tilt: 0.0,
+            spread: 0.0,
+            glow: 0.5,
+            peck: 0.0,
+        }
+    }
+
+    /// Straight (un-premultiplied) RGBA per pixel, row-major.
+    struct Img(Vec<[u8; 4]>);
+
+    impl Img {
+        fn at(&self, x: i32, y: i32) -> [u8; 4] {
+            self.0[(y * W + x) as usize]
+        }
+        fn pixels(&self, c: (u8, u8, u8)) -> Vec<(i32, i32)> {
+            (0..H)
+                .flat_map(|y| (0..W).map(move |x| (x, y)))
+                .filter(|&(x, y)| self.at(x, y) == [c.0, c.1, c.2, 255])
+                .collect()
+        }
+        fn centroid(&self, c: (u8, u8, u8)) -> (f64, f64) {
+            let p = self.pixels(c);
+            assert!(!p.is_empty(), "no pixels of {c:?}");
+            let n = p.len() as f64;
+            (p.iter().map(|q| f64::from(q.0)).sum::<f64>() / n, p.iter().map(|q| f64::from(q.1)).sum::<f64>() / n)
+        }
+    }
+
+    fn render(s: &SpriteRaven, pal: &Palette, p: &RavenPose, scale: f64) -> Img {
+        let mut surf = ImageSurface::create(Format::ARgb32, W, H).unwrap();
+        {
+            let cr = Context::new(&surf).unwrap();
+            // Scale about the feet, as the summons does.
+            cr.translate(p.x, p.y);
+            cr.scale(scale, scale);
+            cr.translate(-p.x, -p.y);
+            s.draw(&cr, pal, p);
+        }
+        let stride = surf.stride() as usize;
+        let data = surf.data().unwrap();
+        let mut out = Vec::new();
+        for y in 0..H as usize {
+            for x in 0..W as usize {
+                let o = y * stride + x * 4;
+                let (b, g, r, a) = (data[o], data[o + 1], data[o + 2], data[o + 3]);
+                // Premultiplied; undo it.
+                let un = |v: u8| if a == 0 { 0 } else { (f64::from(v) * 255.0 / f64::from(a)).round() as u8 };
+                out.push([un(r), un(g), un(b), a]);
+            }
+        }
+        Img(out)
+    }
+
+    fn byte(v: f64) -> f64 {
+        v * 255.0
+    }
+
+    fn close(px: [u8; 4], c: Rgb) {
+        for (got, want) in px.iter().zip([c.0, c.1, c.2]) {
+            assert!((f64::from(*got) - byte(want)).abs() <= 1.0, "{px:?} vs {c:?}");
+        }
+        assert_eq!(px[3], 255);
+    }
+
+    // Eye pixel on screen at facing 1, upright: head origin + eye pixel.
+    const EYE: (i32, i32) = (100 + 4 + fx::EYE_PIXEL.0, 100 - 20 + fx::EYE_PIXEL.1);
+
+    #[test]
+    fn eye_takes_the_palette_colour() {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let img = render(&s, &pal, &pose(), 1.0);
+        close(img.at(EYE.0, EYE.1), mix(pal.huginn_idle, pal.huginn_active, 0.5));
+        // Muninn wears its own colours on the same art.
+        let mut p = pose();
+        p.who = Actor::Muninn;
+        let img = render(&s, &pal, &p, 1.0);
+        close(img.at(EYE.0, EYE.1), mix(pal.muninn_idle, pal.muninn_active, 0.5));
+    }
+
+    #[test]
+    fn theme_change_recolours() {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let before = render(&s, &pal, &pose(), 1.0).at(EYE.0, EYE.1);
+        let mut other = pal.clone();
+        other.huginn_idle = Rgb(0.1, 0.9, 0.3);
+        other.huginn_active = Rgb(0.9, 0.1, 0.8);
+        let after = render(&s, &other, &pose(), 1.0).at(EYE.0, EYE.1);
+        assert_ne!(before, after);
+        close(after, mix(other.huginn_idle, other.huginn_active, 0.5));
+    }
+
+    /// No fully empty row or column inside the bounding box of head + body.
+    fn assert_connected(img: &Img) {
+        let solid: Vec<(i32, i32)> = [fx::HEAD, fx::BODY].iter().flat_map(|&c| img.pixels(c)).collect();
+        let (x0, x1) = (solid.iter().map(|p| p.0).min().unwrap(), solid.iter().map(|p| p.0).max().unwrap());
+        let (y0, y1) = (solid.iter().map(|p| p.1).min().unwrap(), solid.iter().map(|p| p.1).max().unwrap());
+        for x in x0..=x1 {
+            assert!(solid.iter().any(|p| p.0 == x), "gap at column {x}");
+        }
+        for y in y0..=y1 {
+            assert!(solid.iter().any(|p| p.1 == y), "gap at row {y}");
+        }
+    }
+
+    #[test]
+    fn facing_left_mirrors_about_the_feet() {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let right = render(&s, &pal, &pose(), 1.0);
+        let mut p = pose();
+        p.facing = -1;
+        let left = render(&s, &pal, &p, 1.0);
+        let (cr, cl) = (right.centroid(fx::HEAD).0, left.centroid(fx::HEAD).0);
+        assert!(cr > 100.0 && cl < 100.0, "head right of feet when facing right, left otherwise: {cr} {cl}");
+        // Pixel i covers [i, i+1), so the mirror of index i about x=100 is 199 - i.
+        assert!((cr + cl - 199.0).abs() < 1e-6, "{cr} + {cl}");
+        assert_connected(&right);
+        assert_connected(&left);
+    }
+
+    #[test]
+    fn nearest_at_six_x() {
+        assert_crisp_at_six_x(&pose());
+    }
+
+    #[test]
+    fn nearest_at_six_x_while_rotated() {
+        // Every moving part turned: wings spread, head tilted and pecking.
+        assert_crisp_at_six_x(&RavenPose { spread: 0.7, head_tilt: 0.14, peck: 0.6, ..pose() });
+    }
+
+    /// At 6x every pixel is fully clear or fully opaque, in a fixture colour.
+    fn assert_crisp_at_six_x(p: &RavenPose) {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let img = render(&s, &pal, p, 6.0);
+        let eye = mix(pal.huginn_idle, pal.huginn_active, 0.5);
+        let mut allowed: Vec<[u8; 3]> =
+            [fx::LEGS, fx::BODY, fx::TAIL, fx::WING_FAR, fx::HEAD, fx::WING_NEAR].iter().map(|c| [c.0, c.1, c.2]).collect();
+        allowed.push([byte(eye.0).round() as u8, byte(eye.1).round() as u8, byte(eye.2).round() as u8]);
+        let mut seen = 0;
+        for px in &img.0 {
+            assert!(px[3] == 0 || px[3] == 255, "blended alpha {px:?}");
+            if px[3] == 255 {
+                seen += 1;
+                assert!(
+                    allowed.iter().any(|a| a.iter().zip(px).all(|(a, p)| (i32::from(*a) - i32::from(*p)).abs() <= 1)),
+                    "colour {px:?} is not in the fixture palette"
+                );
+            }
+        }
+        assert!(seen > 1000, "something big was drawn, got {seen} pixels");
+    }
+
+    #[test]
+    fn wings_rotate_with_spread() {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let mut p = pose();
+        let mut last = f64::MAX;
+        for spread in [0.0, 0.5, 1.0] {
+            p.spread = spread;
+            let y = render(&s, &pal, &p, 1.0).centroid(fx::WING_NEAR).1;
+            assert!(y < last, "wing centroid y {y} should be above {last} at spread {spread}");
+            last = y;
+        }
+    }
+
+    #[test]
+    fn peck_moves_the_head_forward_and_down() {
+        let (_t, s) = skin();
+        let pal = Palette::fallback_cybr();
+        let up = render(&s, &pal, &pose(), 1.0).centroid(fx::HEAD);
+        let mut p = pose();
+        p.peck = 1.0;
+        let down = render(&s, &pal, &p, 1.0).centroid(fx::HEAD);
+        assert!(down.0 > up.0 + 1.0 && down.1 > up.1 + 0.25, "{up:?} -> {down:?}");
+    }
+
+    #[test]
+    fn metrics_from_art() {
+        let (_t, s) = skin();
+        let m = s.metrics();
+        // Widest reach: tail at x = -14, plus a pixel; tallest: head top at y = -20.
+        assert_eq!(m.half_span, 15.0);
+        assert_eq!(m.height, 20.0);
+        assert_eq!(m.beak_tip, (11.0, -17.0));
+    }
+}

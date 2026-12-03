@@ -22,6 +22,11 @@ ease_ms = 380
 stale_thinking_s = 180
 stale_tool_s = 600
 
+# Directory with the paper-doll raven and branch art (see docs/art-format.md).
+# Unset: $XDG_DATA_HOME/yggdrasil-pet/art, then ~/.local/share/yggdrasil-pet/art.
+# Missing or broken art falls back to the procedural look.
+# art_dir = "/path/to/art"
+
 # Flight lanes: [start, end] x-ranges, in monitor pixels, of the gaps in the
 # bar that the ravens may fly UP through. Empty means no flight into the bar;
 # the ravens then fly only inside the headroom. Give the true gap edges: a

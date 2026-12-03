@@ -30,6 +30,8 @@ pub struct Cue {
     pub kind: CueKind,
     pub session: String,
     pub workspace: Option<i64>,
+    /// Summonses fired before this one (0, 1 or 2); 0 for a peek.
+    pub repeat: u32,
 }
 
 const DECAY: Duration = Duration::from_secs(3);
@@ -188,16 +190,17 @@ impl SessionStore {
                 _ if is_focused => s.pending = Pending::None,
                 Pending::Peek => {
                     s.pending = Pending::None;
-                    cues.push(Cue { kind: CueKind::Peek, session: name.clone(), workspace });
+                    cues.push(Cue { kind: CueKind::Peek, session: name.clone(), workspace, repeat: 0 });
                 }
                 Pending::Summons { fired, next } if now >= next => {
+                    let repeat = fired;
                     let fired = fired + 1;
                     s.pending = if fired >= MAX_SUMMONS {
                         Pending::None
                     } else {
                         Pending::Summons { fired, next: next.max(now) + REPEAT }
                     };
-                    cues.push(Cue { kind: CueKind::Summons, session: name.clone(), workspace });
+                    cues.push(Cue { kind: CueKind::Summons, session: name.clone(), workspace, repeat });
                 }
                 Pending::Summons { .. } => {}
             }
@@ -378,12 +381,24 @@ mod tests {
         let f = Some("0xb");
         let n = |s: &mut SessionStore, ms| s.due_cues(f, 1, secs(t0, ms));
         let c = n(&mut s, 0);
-        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(2) }]);
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(2), repeat: 0 }]);
         assert!(n(&mut s, 89_000).is_empty());
         assert_eq!(n(&mut s, 90_000).len(), 1);
         assert_eq!(n(&mut s, 180_000).len(), 1);
         assert!(n(&mut s, 270_000).is_empty());
         assert!(n(&mut s, 400_000).is_empty());
+    }
+
+    #[test]
+    fn repeats_are_numbered() {
+        let t0 = Instant::now();
+        let (mut s, _p, _w) = bound(EventKind::Attention, t0);
+        let f = Some("0xb");
+        let r: Vec<u32> = [0, 90_000, 180_000]
+            .into_iter()
+            .map(|ms| s.due_cues(f, 1, secs(t0, ms))[0].repeat)
+            .collect();
+        assert_eq!(r, vec![0, 1, 2]);
     }
 
     #[test]
@@ -428,7 +443,7 @@ mod tests {
         assert!(s.due_cues(Some("0xa"), 2, t0).is_empty(), "focused: consumed");
         s.apply(ev("s", EventKind::Attention, None), &w, p.path(), secs(t0, 50_000));
         let c = s.due_cues(Some("0xb"), 1, secs(t0, 50_000));
-        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(2) }]);
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(2), repeat: 0 }]);
     }
 
     #[test]
@@ -449,7 +464,7 @@ mod tests {
         let moved = vec![win("0xa", 100, 5, 0)];
         s.apply(ev("s", EventKind::Attention, None), &moved, p.path(), secs(t0, 10));
         let c = s.due_cues(Some("0xb"), 1, secs(t0, 10));
-        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(5) }]);
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: Some(5), repeat: 0 }]);
     }
 
     #[test]
@@ -522,7 +537,7 @@ mod tests {
         let t0 = Instant::now();
         let (mut s, _p, _w) = bound(EventKind::Waiting, t0);
         let c = s.due_cues(Some("0xb"), 1, t0);
-        assert_eq!(c, vec![Cue { kind: CueKind::Peek, session: "s".into(), workspace: Some(2) }]);
+        assert_eq!(c, vec![Cue { kind: CueKind::Peek, session: "s".into(), workspace: Some(2), repeat: 0 }]);
         assert!(s.due_cues(Some("0xb"), 1, secs(t0, 90_000)).is_empty());
     }
 
@@ -547,6 +562,6 @@ mod tests {
         let mut s = SessionStore::default();
         s.apply(ev("s", EventKind::Attention, None), &[], Path::new("/nonexistent"), t0);
         let c = s.due_cues(Some("0xb"), 1, t0);
-        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: None }]);
+        assert_eq!(c, vec![Cue { kind: CueKind::Summons, session: "s".into(), workspace: None, repeat: 0 }]);
     }
 }

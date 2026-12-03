@@ -1,13 +1,16 @@
-//! The two ravens: dark chamfered silhouettes with glowing eyes and wing
-//! accents. The mode logic is pure; drawing is placeholder art behind the same
-//! `SceneActor` trait the final art will implement.
+//! The two ravens' behaviour: where each one is, which way it faces and what
+//! it is doing. The mode logic is pure; how it looks is a `RavenSkin`.
+
+use std::rc::Rc;
 
 use gtk4::cairo::Context;
-use ygg_core::palette::{Palette, mix};
+use ygg_core::palette::Palette;
 use ygg_core::protocol::{Actor, EventKind};
 
 use super::branch::{self, pulse_x};
-use super::shapes::{chamfer_poly, set_rgb};
+use super::skin::y_at;
+use super::shapes::lerp;
+use super::skin::{RavenMetrics, RavenPose, RavenSkin};
 use super::{SceneActor, SceneState};
 
 /// `Peek` and `Flyby` are driven by the summons, not by the perch.
@@ -34,11 +37,6 @@ const BREATH_HZ: f64 = 0.25;
 const BREATH_AMP: f64 = 0.025;
 /// Feet rest this far below the branch top.
 const FEET_DROP: f64 = 2.0;
-/// Tallest the silhouette gets, so a headroom flight keeps its head in the band.
-const HEIGHT_PX: f64 = 31.0;
-/// How far the drawn raven reaches either side of its feet (the outline
-/// spans -22..29 facing right, mirrored facing left), plus a pixel of air.
-const HALF_SPAN: f64 = 30.0;
 
 /// Lead and other raven modes for a state. `focused_attention` is true when the
 /// user is looking at the window that wants attention.
@@ -89,14 +87,13 @@ pub struct Raven {
     quirk_in: f64,
     quirk_t: f64,
     rng: u64,
-}
-
-fn lerp(a: f64, b: f64, t: f64) -> f64 {
-    a + (b - a) * t
+    skin: Rc<dyn RavenSkin>,
+    /// The skin's size, read once: lane checks and flight headroom use it.
+    metrics: RavenMetrics,
 }
 
 impl Raven {
-    pub fn new(who: Actor) -> Raven {
+    pub fn new(who: Actor, skin: Rc<dyn RavenSkin>) -> Raven {
         // Until the first update says how tall the band is, assume the default.
         let home_y = branch::top(ygg_core::config::Config::default().pad as f64) + FEET_DROP;
         let mut r = Raven {
@@ -119,6 +116,8 @@ impl Raven {
             quirk_in: 8.0,
             quirk_t: -1.0,
             rng: if who == Actor::Muninn { 0x9E37_79B9_7F4A_7C15 } else { 0xD1B5_4A32_D192_ED03 },
+            metrics: skin.metrics(),
+            skin,
         };
         r.quirk_in = r.rand(QUIRK_EVERY);
         r
@@ -134,12 +133,13 @@ impl Raven {
     /// True when a raven at `x` may rise above the band top: its whole span,
     /// wings included, fits inside a lane. With no lanes it never may: it
     /// flies only inside the headroom.
-    pub fn may_enter_bar(x: f64, lanes: &[(i32, i32)]) -> bool {
-        lanes.iter().any(|&(a, b)| x - HALF_SPAN >= a as f64 && x + HALF_SPAN <= b as f64)
+    pub fn may_enter_bar(&self, x: f64, lanes: &[(i32, i32)]) -> bool {
+        let half = self.metrics.half_span;
+        lanes.iter().any(|&(a, b)| x - half >= a as f64 && x + half <= b as f64)
     }
 
     /// Pose for a summons: a fixed place, facing and mode at full glow, with
-    /// `clock` driving the wing flap. Draw with `draw_at`.
+    /// `clock` driving the wing flap. Draw with the skin.
     pub fn pose_for_cue(&mut self, mode: RavenMode, x: f64, y: f64, facing: i8, clock: f64) {
         self.mode = mode;
         self.x = x;
@@ -212,8 +212,8 @@ impl Raven {
                 if self.fly_in <= 0.0 {
                     self.fly_t = 0.0;
                     self.mode = RavenMode::Fly;
-                    let lanes = Self::may_enter_bar(self.x, &s.lanes);
-                    let up = if lanes { (32.0 - s.band.y as f64).max(-30.0) } else { HEIGHT_PX + 1.0 };
+                    let lanes = self.may_enter_bar(self.x, &s.lanes);
+                    let up = if lanes { (32.0 - s.band.y as f64).max(-30.0) } else { self.metrics.height + 1.0 };
                     self.fly_min_y = up.min(self.home_y);
                 }
             }
@@ -256,7 +256,7 @@ impl SceneActor for Raven {
         self.clock += dt;
         let w = s.band.w as f64;
         self.home_x = self.home_for(w);
-        self.home_y = branch::top(s.band.h as f64) + FEET_DROP;
+        self.home_y = y_at(&s.perch, self.home_x) + FEET_DROP;
         if self.x == 0.0 {
             // First frame: start on the perch.
             self.x = self.home_x;
@@ -292,7 +292,7 @@ impl SceneActor for Raven {
     }
 
     fn draw(&self, cr: &Context, pal: &Palette) {
-        self.draw_at(cr, pal, self.stretch());
+        self.skin.draw(cr, pal, &self.pose());
     }
 
     fn is_animating(&self) -> bool {
@@ -311,7 +311,7 @@ impl SceneActor for Raven {
         if !(still && settled) {
             return None;
         }
-        let breath = next_breath_step(self.clock);
+        let breath = next_breath_step(self.clock, self.metrics.height);
         Some(if self.mode == Perch { breath.min(self.quirk_in.max(0.0)) } else { breath })
     }
 }
@@ -327,16 +327,16 @@ fn stretch_at(clock: f64, jitter: f64) -> f64 {
 }
 
 /// Breathing as `pose_key` quantizes it: half pixels of height.
-fn breath_key(clock: f64, jitter: f64) -> i32 {
-    ((stretch_at(clock, jitter) - 1.0) * HEIGHT_PX * 2.0).round() as i32
+fn breath_key(clock: f64, jitter: f64, height: f64) -> i32 {
+    ((stretch_at(clock, jitter) - 1.0) * height * 2.0).round() as i32
 }
 
 /// Seconds after `clock` until the (ruffle-free) breath key next changes.
-fn next_breath_step(clock: f64) -> f64 {
+fn next_breath_step(clock: f64, height: f64) -> f64 {
     const SCAN: f64 = 0.01;
-    let k = breath_key(clock, 0.0);
+    let k = breath_key(clock, 0.0, height);
     let (mut lo, mut hi) = (0.0, SCAN);
-    while breath_key(clock + hi, 0.0) == k {
+    while breath_key(clock + hi, 0.0, height) == k {
         if hi > 1.0 / BREATH_HZ {
             return f64::INFINITY;
         }
@@ -346,7 +346,7 @@ fn next_breath_step(clock: f64) -> f64 {
     // Narrow to well under a millisecond; `hi` is always past the change.
     for _ in 0..16 {
         let mid = (lo + hi) / 2.0;
-        if breath_key(clock + mid, 0.0) == k {
+        if breath_key(clock + mid, 0.0, height) == k {
             lo = mid;
         } else {
             hi = mid;
@@ -355,29 +355,36 @@ fn next_breath_step(clock: f64) -> f64 {
     hi
 }
 
-// Silhouette, facing right, feet at the origin, y up is negative.
-const BODY: [(f64, f64); 15] = [
-    (-18.0, -2.0), (-14.0, -9.0), (-8.0, -17.0), (2.0, -21.0), (7.0, -24.0), (11.0, -30.0),
-    (17.0, -30.0), (20.0, -27.0), (29.0, -25.0), (21.0, -23.0), (19.0, -19.0), (14.0, -10.0),
-    (8.0, -5.0), (-6.0, -5.0), (-12.0, -4.0),
-];
-const WING_FOLDED: [(f64, f64); 7] =
-    [(-14.0, -8.0), (-6.0, -18.0), (4.0, -17.0), (10.0, -12.0), (2.0, -9.0), (-8.0, -5.0), (-12.0, -6.0)];
-const WING_SPREAD: [(f64, f64); 7] =
-    [(-14.0, -8.0), (-22.0, -34.0), (-6.0, -31.0), (8.0, -24.0), (10.0, -14.0), (0.0, -9.0), (-10.0, -6.0)];
-const ACCENT_A_FOLDED: [(f64, f64); 4] = [(-10.0, -9.0), (-4.0, -14.0), (-2.0, -13.0), (-8.0, -8.0)];
-const ACCENT_A_SPREAD: [(f64, f64); 4] = [(-14.0, -14.0), (-14.0, -28.0), (-11.0, -28.0), (-10.0, -12.0)];
-const ACCENT_B_FOLDED: [(f64, f64); 4] = [(-5.0, -8.0), (0.0, -12.0), (2.0, -11.0), (-3.0, -7.0)];
-const ACCENT_B_SPREAD: [(f64, f64); 4] = [(-6.0, -12.0), (-5.0, -26.0), (-2.0, -25.0), (-3.0, -11.0)];
-
-fn blend<const N: usize>(a: &[(f64, f64); N], b: &[(f64, f64); N], t: f64) -> Vec<(f64, f64)> {
-    a.iter().zip(b).map(|(p, q)| (lerp(p.0, q.0, t), lerp(p.1, q.1, t))).collect()
-}
-
 impl Raven {
     /// Vertical scale from breathing and the error ruffle.
     fn stretch(&self) -> f64 {
         stretch_at(self.clock, self.jitter)
+    }
+
+    /// What a skin needs to draw this raven now.
+    pub fn pose(&self) -> RavenPose {
+        let spread = match self.mode {
+            RavenMode::Flare => 1.0,
+            RavenMode::Fly | RavenMode::Flyby => 0.5 + 0.5 * (self.clock * 20.0).sin(),
+            _ => 0.0,
+        };
+        let head_tilt = if self.quirk_t >= 0.0 {
+            0.14 * (std::f64::consts::PI * self.quirk_t / QUIRK_SECS).sin()
+        } else {
+            0.0
+        };
+        RavenPose {
+            who: self.who,
+            x: self.x,
+            y: self.y,
+            facing: self.facing,
+            stretch: self.stretch(),
+            head_tilt,
+            spread,
+            glow: self.glow,
+            // Only a cue pecks: the summons sets it on the pose it draws.
+            peck: 0.0,
+        }
     }
 
     /// Quantized pose: position in half pixels, breathing in half pixels of
@@ -393,70 +400,11 @@ impl Raven {
             (self.y * 2.0).round() as i32,
             self.facing as i32,
             (self.glow * 16.0).round() as i32,
-            breath_key(self.clock, self.jitter),
+            breath_key(self.clock, self.jitter, self.metrics.height),
             tilt,
             spread,
             self.mode as i32,
         ]
-    }
-
-    /// Draw at the raven's own position with `scale` as the vertical stretch
-    /// (breath, ruffle). Summons reuse this at other positions and sizes.
-    pub fn draw_at(&self, cr: &Context, pal: &Palette, scale: f64) {
-        let spread = match self.mode {
-            RavenMode::Flare => 1.0,
-            RavenMode::Fly | RavenMode::Flyby => 0.5 + 0.5 * (self.clock * 20.0).sin(),
-            _ => 0.0,
-        };
-        let sx = match self.facing {
-            0 => 0.75,
-            f => f as f64,
-        };
-        let tilt = if self.quirk_t >= 0.0 {
-            0.14 * (std::f64::consts::PI * self.quirk_t / QUIRK_SECS).sin()
-        } else {
-            0.0
-        };
-        let (idle, active) = match self.who {
-            Actor::Muninn => (pal.muninn_idle, pal.muninn_active),
-            _ => (pal.huginn_idle, pal.huginn_active),
-        };
-        let glow = mix(idle, active, self.glow);
-
-        cr.save().ok();
-        cr.translate(self.x, self.y);
-        cr.rotate(tilt * sx.signum());
-        cr.scale(sx, scale);
-        cr.set_line_width(1.0);
-
-        // Legs.
-        set_rgb(cr, pal.raven_body, 1.0);
-        for lx in [-2.0, 5.0] {
-            chamfer_poly(cr, &[(lx, -5.0), (lx + 2.0, -5.0), (lx + 2.0, -1.0), (lx + 5.0, -1.0), (lx + 5.0, 0.0), (lx, 0.0)]);
-            let _ = cr.fill();
-        }
-        // Body and wing: dark fill, thin edge.
-        chamfer_poly(cr, &BODY);
-        set_rgb(cr, pal.raven_body, 1.0);
-        let _ = cr.fill_preserve();
-        set_rgb(cr, pal.feather_edge, 0.9);
-        let _ = cr.stroke();
-        chamfer_poly(cr, &blend(&WING_FOLDED, &WING_SPREAD, spread));
-        set_rgb(cr, pal.raven_body, 1.0);
-        let _ = cr.fill_preserve();
-        set_rgb(cr, pal.feather_edge, 0.9);
-        let _ = cr.stroke();
-        // Glowing parts are their own shapes.
-        set_rgb(cr, glow, 1.0);
-        chamfer_poly(cr, &blend(&ACCENT_A_FOLDED, &ACCENT_A_SPREAD, spread));
-        let _ = cr.fill();
-        chamfer_poly(cr, &blend(&ACCENT_B_FOLDED, &ACCENT_B_SPREAD, spread));
-        let _ = cr.fill();
-        for ex in if self.facing == 0 { vec![14.0, 18.5] } else { vec![17.0] } {
-            chamfer_poly(cr, &[(ex - 1.5, -27.5), (ex + 1.5, -27.5), (ex + 2.5, -26.0), (ex + 1.0, -24.5), (ex - 1.0, -24.5), (ex - 2.5, -26.0)]);
-            let _ = cr.fill();
-        }
-        cr.restore().ok();
     }
 }
 
@@ -464,6 +412,7 @@ impl Raven {
 mod tests {
     use super::*;
     use RavenMode::*;
+    use crate::draw::procedural_raven::ProceduralRaven;
 
     #[test]
     fn raven_mode_for_state_table() {
@@ -478,43 +427,113 @@ mod tests {
         assert_eq!(raven_mode_for_state(Attention, false), (Perch, Perch));
     }
 
+    /// A skin that draws nothing and reports whatever size a test wants.
+    struct TestSkin(RavenMetrics);
+
+    impl RavenSkin for TestSkin {
+        fn draw(&self, _: &Context, _: &Palette, _: &RavenPose) {}
+        fn metrics(&self) -> RavenMetrics {
+            self.0
+        }
+    }
+
+    fn raven_of_span(half_span: f64) -> Raven {
+        let m = RavenMetrics { half_span, height: 31.0, beak_tip: (0.0, 0.0) };
+        Raven::new(Actor::Huginn, Rc::new(TestSkin(m)))
+    }
+
+    fn raven() -> Raven {
+        Raven::new(Actor::Huginn, Rc::new(ProceduralRaven))
+    }
+
     #[test]
     fn flight_blocked_outside_lanes() {
+        let r = raven();
         let lanes = [(100, 200), (400, 500)];
-        assert!(!Raven::may_enter_bar(50.0, &lanes));
-        assert!(!Raven::may_enter_bar(300.0, &lanes));
-        assert!(!Raven::may_enter_bar(600.0, &lanes));
-        assert!(Raven::may_enter_bar(150.0, &lanes));
-        assert!(Raven::may_enter_bar(450.0, &lanes));
-        assert!(!Raven::may_enter_bar(150.0, &[]));
+        assert!(!r.may_enter_bar(50.0, &lanes));
+        assert!(!r.may_enter_bar(300.0, &lanes));
+        assert!(!r.may_enter_bar(600.0, &lanes));
+        assert!(r.may_enter_bar(150.0, &lanes));
+        assert!(r.may_enter_bar(450.0, &lanes));
+        assert!(!r.may_enter_bar(150.0, &[]));
     }
 
     #[test]
-    fn the_whole_raven_must_fit_in_the_lane() {
-        // The raven reaches HALF_SPAN either side of its feet; near a lane's
-        // edge its wing would clip the bar segment beside the gap.
+    fn metrics_come_from_the_skin() {
+        let r = raven_of_span(50.0);
+        let lanes = [(100, 300)];
+        assert!(r.may_enter_bar(150.0, &lanes));
+        assert!(!r.may_enter_bar(149.0, &lanes));
+        assert!(r.may_enter_bar(250.0, &lanes));
+        assert!(!r.may_enter_bar(251.0, &lanes));
+    }
+
+    #[test]
+    fn headroom_flight_uses_the_skin_height() {
+        // No lanes: the flight stays in the headroom, one pixel above the skin.
+        for height in [31.0, 45.0] {
+            let m = RavenMetrics { half_span: 30.0, height, beak_tip: (0.0, 0.0) };
+            let mut r = Raven::new(Actor::Muninn, Rc::new(TestSkin(m)));
+            r.update(1.0 / 30.0, &scene(EventKind::MemoryRead, 96));
+            r.fly_in = 0.0;
+            r.update(1.0 / 30.0, &scene(EventKind::MemoryRead, 96));
+            assert_eq!(r.mode, RavenMode::Fly);
+            assert_eq!(r.fly_min_y, (height + 1.0).min(r.home_y));
+        }
+    }
+
+    #[test]
+    fn mirrored_facing_keeps_half_span() {
+        let mut r = raven();
         let lanes = [(100, 200)];
-        assert!(Raven::may_enter_bar(100.0 + HALF_SPAN, &lanes));
-        assert!(Raven::may_enter_bar(200.0 - HALF_SPAN, &lanes));
-        assert!(!Raven::may_enter_bar(100.0 + HALF_SPAN - 1.0, &lanes));
-        assert!(!Raven::may_enter_bar(200.0 - HALF_SPAN + 1.0, &lanes));
-        // A lane narrower than the raven admits nothing.
-        let narrow = [(100, 100 + (2.0 * HALF_SPAN) as i32 - 2)];
-        assert!(!(90..=200).any(|x| Raven::may_enter_bar(x as f64, &narrow)));
+        for x in [129.0, 130.0, 170.0, 171.0] {
+            r.facing = 1;
+            let right = r.may_enter_bar(x, &lanes);
+            r.facing = -1;
+            assert_eq!(r.may_enter_bar(x, &lanes), right, "x {x}");
+        }
     }
 
     #[test]
-    fn half_span_covers_the_drawn_outline() {
-        let reach = BODY.iter().chain(&WING_SPREAD).chain(&WING_FOLDED).map(|p| p.0.abs());
-        assert!(reach.fold(0.0, f64::max) <= HALF_SPAN);
+    fn pose_carries_mode_derived_fields() {
+        let mut r = raven();
+        r.mode = Fly;
+        r.clock = 0.3;
+        let p = r.pose();
+        assert!((0.0..=1.0).contains(&p.spread));
+        assert!(p.spread > 0.0 && p.spread < 1.0, "flapping: {}", p.spread);
+        r.mode = Flare;
+        r.facing = 0;
+        let p = r.pose();
+        assert_eq!(p.spread, 1.0);
+        assert_eq!(p.facing, 0);
+        r.mode = Perch;
+        r.facing = 1;
+        assert_eq!(r.pose().head_tilt, 0.0);
+        assert_eq!(r.pose().spread, 0.0);
+        r.quirk_t = QUIRK_SECS / 2.0;
+        let p = r.pose();
+        assert!((p.head_tilt - 0.14).abs() < 1e-9, "{}", p.head_tilt);
+        r.quirk_t = -1.0;
+        r.glow = 0.5;
+        r.jitter = 0.06;
+        let p = r.pose();
+        assert_eq!((p.who, p.x, p.y, p.glow), (Actor::Huginn, r.x, r.y, 0.5));
+        assert_eq!(p.stretch, stretch_at(r.clock, 0.06));
+        // Nothing but a cue ever pecks.
+        for m in [Perch, Watch, Pace, Hop, Flare, Fly, Peek, Flyby] {
+            r.mode = m;
+            assert_eq!(r.pose().peck, 0.0, "{m:?}");
+        }
     }
 
     #[test]
     fn lanes_are_monitor_coordinates() {
         // Surface at monitor x=500, lane (600,700) on the monitor.
         let lanes = crate::draw::lanes_to_surface(&[(600, 700)], 500);
-        assert!(Raven::may_enter_bar(150.0, &lanes));
-        assert!(!Raven::may_enter_bar(50.0, &lanes));
+        let r = raven();
+        assert!(r.may_enter_bar(150.0, &lanes));
+        assert!(!r.may_enter_bar(50.0, &lanes));
     }
 
     fn scene(state: EventKind, band_h: i32) -> SceneState {
@@ -524,13 +543,27 @@ mod tests {
             lanes: Vec::new(),
             t: 0.0,
             focused_on_attention: false,
+            perch: Rc::from([(0.0, super::branch::top(band_h as f64)), (900.0, super::branch::top(band_h as f64))]),
         }
+    }
+
+    #[test]
+    fn ravens_rest_on_a_sloped_perch_line() {
+        let mut r = raven();
+        let mut st = scene(EventKind::Idle, 96);
+        st.perch = Rc::from([(0.0, 40.0), (900.0, 60.0)]);
+        for _ in 0..90 {
+            r.update(1.0 / 30.0, &st);
+        }
+        // Huginn perches at 0.3 w = 270, where the line is at 40 + 20 * 0.3.
+        assert!((r.x - 270.0).abs() < 0.5, "x {}", r.x);
+        assert!((r.y - (46.0 + FEET_DROP)).abs() < 0.01, "feet at {}", r.y);
     }
 
     #[test]
     fn raven_rests_on_the_branch_for_any_pad() {
         for (pad, feet) in [(96, 50.0), (80, 42.0), (120, 62.0)] {
-            let mut r = Raven::new(Actor::Huginn);
+            let mut r = raven();
             for _ in 0..60 {
                 r.update(1.0 / 30.0, &scene(EventKind::Idle, pad));
             }
@@ -541,24 +574,25 @@ mod tests {
     #[test]
     fn breath_step_lands_on_the_next_change() {
         for c in [0.0, 0.37, 1.0, 2.5, 3.99] {
-            let d = next_breath_step(c);
+            let h = ProceduralRaven.metrics().height;
+            let d = next_breath_step(c, h);
             assert!(d > 0.0 && d < 1.0 / BREATH_HZ, "clock {c}: {d}");
-            assert_ne!(breath_key(c + d, 0.0), breath_key(c, 0.0), "clock {c}: no change at {d}");
-            assert_eq!(breath_key(c + d - 0.001, 0.0), breath_key(c, 0.0), "clock {c}: changed before {d}");
+            assert_ne!(breath_key(c + d, 0.0, h), breath_key(c, 0.0, h), "clock {c}: no change at {d}");
+            assert_eq!(breath_key(c + d - 0.001, 0.0, h), breath_key(c, 0.0, h), "clock {c}: changed before {d}");
         }
     }
 
     #[test]
     fn settled_raven_sleeps_until_breath_or_quirk() {
-        let mut r = Raven::new(Actor::Huginn);
+        let mut r = raven();
         for _ in 0..60 {
             r.update(1.0 / 30.0, &scene(EventKind::Idle, 96));
         }
         assert!(r.quirk_t < 0.0, "the first quirk is at least 6 s away");
         let d = r.next_change().expect("a settled perched raven may sleep");
-        assert!(d <= next_breath_step(r.clock) && d <= r.quirk_in.max(0.0) + 1e-9);
+        assert!(d <= next_breath_step(r.clock, r.metrics.height) && d <= r.quirk_in.max(0.0) + 1e-9);
         // A pacing raven never sleeps.
-        let mut p = Raven::new(Actor::Huginn);
+        let mut p = raven();
         for _ in 0..30 {
             p.update(1.0 / 30.0, &scene(EventKind::Thinking, 96));
             assert_eq!(p.next_change(), None);
@@ -567,7 +601,7 @@ mod tests {
 
     #[test]
     fn idle_pose_is_stable_between_breaths() {
-        let mut r = Raven::new(Actor::Huginn);
+        let mut r = raven();
         let k = r.pose_key();
         r.clock += 0.01;
         assert_eq!(r.pose_key(), k, "a sub-half-pixel breath must not change the pose");
@@ -575,7 +609,7 @@ mod tests {
 
     #[test]
     fn lead_switch_waits_for_beat() {
-        let mut r = Raven::new(Actor::Huginn);
+        let mut r = raven();
         r.request_mode(Pace);
         r.step(0.0);
         assert_eq!(r.mode, Pace, "leaving Perch has no beat to finish");
