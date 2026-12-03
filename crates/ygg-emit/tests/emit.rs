@@ -145,11 +145,13 @@ fn emit_non_utf8_arg_exits_zero() {
 fn emit_full_queue_does_not_block() {
     let dir = tempfile::tempdir().unwrap();
     let (_rx, path) = listener(dir.path());
-    let tx = UnixDatagram::unbound().unwrap();
-    tx.set_nonblocking(true).unwrap();
     let mut filled = false;
     for _ in 0..1_000_000 {
-        match tx.send_to(&[0u8; 1024], &path) {
+        // A fresh sender each time: one sender's own send buffer fills long
+        // before the receiver's queue limit (net.unix.max_dgram_qlen).
+        let tx = UnixDatagram::unbound().unwrap();
+        tx.set_nonblocking(true).unwrap();
+        match tx.send_to(&[0u8; 16], &path) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 filled = true;
