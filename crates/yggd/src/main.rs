@@ -179,7 +179,7 @@ impl App {
             match mon {
                 Some(m) => {
                     let corner = summons_corner(cue.workspace, ws);
-                    summons::play(&self.app, m, corner, cue.kind, &self.palette, &self.raven_skin, self.config.fps_active)
+                    summons::play(&self.app, m, corner, &cue, &self.palette, &self.raven_skin, self.config.fps_active)
                 }
                 None => eprintln!("yggd: cue {cue:?} dropped: no focused monitor"),
             }

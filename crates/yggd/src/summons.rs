@@ -13,7 +13,7 @@ use ygg_core::geometry::Corner;
 use ygg_core::hypr::Monitor;
 use ygg_core::palette::Palette;
 use ygg_core::protocol::Actor;
-use ygg_core::session::CueKind;
+use ygg_core::session::{Cue, CueKind};
 
 use crate::draw::raven::{Raven, RavenMode};
 use crate::draw::skin::{RavenPose, RavenSkin};
@@ -28,6 +28,13 @@ const FLY_SCALE_NEAR: f64 = 6.0;
 const SLIDE_IN: f64 = 0.3;
 const HOLD_END: f64 = 1.5;
 const PEEK_END: f64 = 1.8;
+/// Peck jabs in the peek's hold: start times and the length of each, seconds.
+const PECK_STARTS: [f64; 2] = [0.55, 0.85];
+const PECK_SECS: f64 = 0.12;
+/// The tap flash shows while the peck is above this, as a square this many
+/// raven units wide.
+const FLASH_THRESHOLD: f64 = 0.8;
+const FLASH_SIZE: f64 = 3.0;
 const FLY_START: f64 = 2.8;
 const FLY_SECS: f64 = 1.2;
 const FLY_END: f64 = FLY_START + FLY_SECS;
@@ -83,6 +90,19 @@ fn peek_pose(t: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// How hard the peek raven pecks `t` seconds in: 0 to 1 and back over each jab.
+/// Only a repeat summons pecks (the user already missed one); a first summons
+/// and a `waiting` peek never do.
+fn peck_at(t: f64, repeat: u32, kind: CueKind) -> f64 {
+    if repeat == 0 || kind != CueKind::Summons {
+        return 0.0;
+    }
+    PECK_STARTS
+        .iter()
+        .find(|&&s| (s..s + PECK_SECS).contains(&t))
+        .map_or(0.0, |s| (PI * (t - s) / PECK_SECS).sin())
+}
+
 /// The flyby raven's scale `t` seconds into the flyby: slow growth while far,
 /// fast as it nears.
 fn flyby_scale(t: f64) -> f64 {
@@ -136,11 +156,12 @@ struct Frame {
     face: i8,
     tilt: f64,
     scale: f64,
+    peck: f64,
 }
 
 /// Every raven to draw `t` seconds into a cue on a `w` x `h` monitor. The
 /// overlay draws exactly this.
-fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<Frame> {
+fn summons_frame(t: f64, corner: Corner, kind: CueKind, repeat: u32, w: f64, h: f64) -> Vec<Frame> {
     let mut out = Vec::new();
     if let Some((rise, tilt)) = peek_pose(t) {
         let x = match corner {
@@ -149,32 +170,40 @@ fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<F
         };
         let y = h + (HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise) * PEEK_SCALE;
         let face = facing(corner);
-        out.push(Frame { mode: RavenMode::Peek, x, y, face, tilt, scale: PEEK_SCALE });
+        out.push(Frame { mode: RavenMode::Peek, x, y, face, tilt, scale: PEEK_SCALE, peck: peck_at(t, repeat, kind) });
     }
     if kind == CueKind::Summons && t >= FLY_START
         && let Some((x, y)) = flyby_raw(t - FLY_START, corner, w, h)
     {
         let scale = flyby_scale(t - FLY_START);
-        out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0, scale });
+        out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0, scale, peck: 0.0 });
     }
     out
 }
 
-fn paint(cr: &gtk::cairo::Context, pal: &Palette, skin: &Rc<dyn RavenSkin>, kind: CueKind, corner: Corner, t: f64, (w, h): (f64, f64)) {
+fn paint(cr: &gtk::cairo::Context, pal: &Palette, skin: &Rc<dyn RavenSkin>, cue: &Cue, corner: Corner, t: f64, (w, h): (f64, f64)) {
     cr.save().ok();
     cr.set_operator(gtk::cairo::Operator::Clear);
     let _ = cr.paint();
     cr.restore().ok();
 
     let mut raven = Raven::new(Actor::Huginn, skin.clone());
-    for f in summons_frame(t, corner, kind, w, h) {
+    for f in summons_frame(t, corner, cue.kind, cue.repeat, w, h) {
         raven.pose_for_cue(f.mode, 0.0, 0.0, f.face, t);
         cr.save().ok();
         cr.translate(f.x, f.y);
         cr.rotate(f.tilt * f.face as f64);
         cr.scale(f.scale, f.scale);
         // A cue raven does not breathe: neutral stretch.
-        skin.draw(cr, pal, &RavenPose { stretch: 1.0, ..raven.pose() });
+        skin.draw(cr, pal, &RavenPose { stretch: 1.0, peck: f.peck, ..raven.pose() });
+        if f.peck > FLASH_THRESHOLD {
+            // Tap flash at the beak tip, mirrored with facing.
+            let (bx, by) = skin.metrics().beak_tip;
+            let c = pal.huginn_active;
+            cr.set_source_rgba(c.0, c.1, c.2, f.peck);
+            cr.rectangle(bx * f.face as f64 - FLASH_SIZE / 2.0, by - FLASH_SIZE / 2.0, FLASH_SIZE, FLASH_SIZE);
+            let _ = cr.fill();
+        }
         cr.restore().ok();
     }
 }
@@ -198,7 +227,7 @@ pub fn play(
     app: &gtk::Application,
     monitor: &Monitor,
     corner: Corner,
-    kind: CueKind,
+    cue: &Cue,
     palette: &Palette,
     skin: &Rc<dyn RavenSkin>,
     fps: u32,
@@ -222,13 +251,15 @@ pub fn play(
     window.set_monitor(Some(&gdk_mon));
     window.connect_destroy(move |_| finish(id));
 
+    let kind = cue.kind;
+    let cue = cue.clone();
     let clock = Rc::new(CueClock::default());
     let pal = palette.clone();
     let skin = skin.clone();
     let area = gtk::DrawingArea::new();
     let c = clock.clone();
     area.set_draw_func(move |_, cr, w, h| {
-        paint(cr, &pal, &skin, kind, corner, c.t(Instant::now()), (w as f64, h as f64));
+        paint(cr, &pal, &skin, &cue, corner, c.t(Instant::now()), (w as f64, h as f64));
     });
     window.set_child(Some(&area));
 
@@ -262,12 +293,48 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn peck_peaks(repeat: u32, kind: CueKind) -> Vec<f64> {
+        let v: Vec<f64> = (0..=800).map(|i| peck_at(i as f64 * 0.005, repeat, kind)).collect();
+        (1..v.len() - 1).filter(|&i| v[i] >= 0.99 && v[i] >= v[i - 1] && v[i] > v[i + 1]).map(|i| i as f64 * 0.005).collect()
+    }
+
+    #[test]
+    fn first_summons_never_pecks() {
+        assert!((0..=800).all(|i| peck_at(i as f64 * 0.005, 0, CueKind::Summons) == 0.0));
+    }
+
+    #[test]
+    fn repeat_pecks_twice_in_the_hold() {
+        for repeat in [1, 2] {
+            let peaks = peck_peaks(repeat, CueKind::Summons);
+            assert_eq!(peaks.len(), 2, "{peaks:?}");
+            assert!(peaks.iter().all(|t| (0.55..1.0).contains(t)), "{peaks:?}");
+        }
+    }
+
+    #[test]
+    fn waiting_peek_never_pecks() {
+        assert!((0..=800).all(|i| peck_at(i as f64 * 0.005, 1, CueKind::Peek) == 0.0));
+    }
+
+    #[test]
+    fn flyby_raven_never_pecks() {
+        for i in 0..=800 {
+            let t = i as f64 * 0.005;
+            for f in summons_frame(t, Corner::BottomLeft, CueKind::Summons, 1, W, H) {
+                if f.mode == RavenMode::Flyby {
+                    assert_eq!(f.peck, 0.0);
+                }
+            }
+        }
+    }
+
     const W: f64 = 1920.0;
     const H: f64 = 1080.0;
 
     /// Flyby ravens the overlay draws at `t` seconds into a summons.
     fn drawn_flyby(t: f64, corner: Corner) -> Option<Frame> {
-        summons_frame(t, corner, CueKind::Summons, W, H).into_iter().find(|f| f.mode == RavenMode::Flyby)
+        summons_frame(t, corner, CueKind::Summons, 0, W, H).into_iter().find(|f| f.mode == RavenMode::Flyby)
     }
 
     #[test]
@@ -305,12 +372,12 @@ mod tests {
     #[test]
     fn peek_is_drawn_larger_and_still_hides_below_the_edge() {
         let c = Corner::BottomLeft;
-        let hidden = &summons_frame(0.0, c, CueKind::Peek, W, H)[0];
+        let hidden = &summons_frame(0.0, c, CueKind::Peek, 0, W, H)[0];
         assert_eq!(hidden.scale, PEEK_SCALE);
         // Offsets are in raven units, so they grow with the raven.
         assert_eq!(hidden.y, H + HIDDEN_DROP * PEEK_SCALE);
         assert_eq!(hidden.x, PEEK_INSET * PEEK_SCALE);
-        let holding = &summons_frame(1.0, c, CueKind::Peek, W, H)[0];
+        let holding = &summons_frame(1.0, c, CueKind::Peek, 0, W, H)[0];
         assert_eq!(holding.y, H + SHOWN_DROP * PEEK_SCALE);
     }
 
@@ -336,10 +403,10 @@ mod tests {
     #[test]
     fn frames_follow_the_cue_kind() {
         let c = Corner::BottomRight;
-        assert_eq!(summons_frame(1.0, c, CueKind::Peek, W, H).len(), 1);
-        assert!(summons_frame(2.3, c, CueKind::Summons, W, H).is_empty(), "pause between peek and flyby");
-        assert!(summons_frame(3.0, c, CueKind::Peek, W, H).is_empty(), "a peek has no flyby");
-        assert_eq!(summons_frame(3.0, c, CueKind::Summons, W, H).len(), 1);
+        assert_eq!(summons_frame(1.0, c, CueKind::Peek, 0, W, H).len(), 1);
+        assert!(summons_frame(2.3, c, CueKind::Summons, 0, W, H).is_empty(), "pause between peek and flyby");
+        assert!(summons_frame(3.0, c, CueKind::Peek, 0, W, H).is_empty(), "a peek has no flyby");
+        assert_eq!(summons_frame(3.0, c, CueKind::Summons, 0, W, H).len(), 1);
     }
 
     #[test]
