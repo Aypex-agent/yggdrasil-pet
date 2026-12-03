@@ -432,3 +432,58 @@ Timeline:
   - Install and uninstall: Task 9.
   - The sprite-sheet path is deliberately not built (the spec's non-goal). The `Actor` trait is the seam for it.
 - **Not covered by automated tests:** layer-shell behaviour, rendering and the Hyprland socket itself. These are checked by hand with screenshots in Tasks 6–9.
+
+---
+
+### Task 10: Agent-only padding through a Ghostty wrapper (amendment 2026-12-03)
+
+The spec's "Amendment 2026-12-03" is the authority here. Install must stop editing the global Ghostty config; padding applies to agent terminals only.
+
+**Files:**
+- Create: `ghostty/ygg-ghostty` (the wrapper) and `ghostty/com.mitchellh.ghostty.desktop` (the override template)
+- Modify: `install.sh`, `uninstall.sh`, `README.md`
+- Test: `tests/wrapper_test.sh`, a bash test runnable with `bash tests/wrapper_test.sh`
+
+**The wrapper `ygg-ghostty`:**
+- POSIX bash, `exec`s the real binary.
+- If any argument equals `--class=org.omarchy.agent`, insert `--window-padding-y=${YGG_PAD:-96},14` immediately before the first `-e`, or append it if there is no `-e`. Otherwise pass every argument through unchanged.
+- The real binary is `${YGG_GHOSTTY_BIN:-/usr/bin/ghostty}`; the override exists for tests.
+- Arguments with spaces must survive intact.
+
+**The desktop override:**
+- A copy of `/usr/share/applications/com.mitchellh.ghostty.desktop`, with both `Exec=` lines (the main one and the `new-window` action) changed to `<HOME>/.local/bin/ygg-ghostty --gtk-single-instance=true`. Expand `<HOME>` at install time.
+- `TryExec=` points at the wrapper.
+- Every other key is kept, including all `X-TerminalArg*` keys and `DBusActivatable`.
+- Generate it at install time from the live system file with sed, so translations and upstream changes carry over. Fail with a clear message if the system file is missing.
+
+**install.sh:**
+- REMOVE the Ghostty config edit and its backup logic. The global `~/.config/ghostty/config` must never be touched.
+- Install the wrapper to `~/.local/bin/ygg-ghostty`.
+- Write the override to `${XDG_DATA_HOME:-$HOME/.local/share}/applications/com.mitchellh.ghostty.desktop`. If a file already exists there that install didn't write (no `# yggdrasil-pet` marker line), abort with a message and do not overwrite it.
+- Run `update-desktop-database` on that directory if available.
+- The pad value comes from `~/.config/yggdrasil-pet/config.toml` `pad` (default 96). The wrapper reads `YGG_PAD` from a one-line file `~/.config/yggdrasil-pet/pad` that install writes, so a config change doesn't need a wrapper edit.
+- Replace the terminal-restart prompt with a printed note: "Close all agent terminals and open a new one from the bar button to pick up the padding." Do not restart terminals; that would kill running agent sessions, including the one installing this.
+
+**uninstall.sh:**
+- Remove the wrapper, the override (only if it carries the marker) and the pad file.
+- Run `update-desktop-database`.
+- It no longer touches the Ghostty config, except one migration step: if `~/.config/ghostty/config` contains exactly `window-padding-y = 96,14` AND the backup `config.bak-yggdrasil` exists, restore the line to the backup's value and say so. That covers a pre-amendment install.
+
+**README:** the install and uninstall sections describe the new mechanism, the agent-only behaviour, the "close agent terminals" note, and the risk: "if Omarchy changes how agent terminals launch, the padding disappears; `yggd --debug` shows the band over text".
+
+- [ ] **Step 1: Write the failing tests** `tests/wrapper_test.sh`, with a fake ghostty at `YGG_GHOSTTY_BIN` that prints its args one per line:
+  - `agent_class_gets_padding_before_e`: args `--gtk-single-instance=true --class=org.omarchy.agent -e claude --x "a b"` → the padding arg sits right before `-e`, and `"a b"` stays one arg.
+  - `plain_launch_untouched`: `--gtk-single-instance=true` → identical args.
+  - `other_class_untouched`: `--class=foo -e sh` → identical.
+  - `pad_env_respected`: with `YGG_PAD=80`, gives `--window-padding-y=80,14`.
+- [ ] **Step 2:** Run `bash tests/wrapper_test.sh`. Expect FAIL (no wrapper yet).
+- [ ] **Step 3:** Implement the wrapper, the template generation, and the install and uninstall changes.
+- [ ] **Step 4:** Run `bash tests/wrapper_test.sh`. Expect PASS.
+- [ ] **Step 5: Scratch-HOME round trip** with all skip switches set, seeded from COPIES of the real `~/.claude/settings.json` and `~/.config/ghostty/config`:
+  - after install, the ghostty config is `cmp`-identical to the seed (never touched);
+  - the override exists with the marker and both Exec lines pointing to the wrapper;
+  - a second install is idempotent;
+  - a pre-existing unmarked override aborts install;
+  - uninstall leaves settings.json and the ghostty config `cmp`-identical to the seeds and removes the override and wrapper;
+  - the migration step restores a pre-amendment padded config.
+- [ ] **Step 6:** Commit `feat: agent-only padding through a ghostty wrapper`.
