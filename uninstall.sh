@@ -40,11 +40,27 @@ if [ -f "$SETTINGS" ]; then
     fi
 fi
 
-# Ghostty padding.
-if [ -f "$GHOSTTY" ]; then
-    sed -i 's/^window-padding-y = 96,14$/window-padding-y = 14/' "$GHOSTTY"
-    if [ -f "$GHOSTTY.bak-yggdrasil" ] && cmp -s "$GHOSTTY" "$GHOSTTY.bak-yggdrasil"; then
-        rm -f "$GHOSTTY.bak-yggdrasil"
+# Agent padding: wrapper, desktop override (only if ours), pad file.
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+OVERRIDE="$APP_DIR/com.mitchellh.ghostty.desktop"
+if [ -f "$OVERRIDE" ] && grep -qxF '# yggdrasil-pet' "$OVERRIDE"; then
+    rm -f "$OVERRIDE"
+elif [ -e "$OVERRIDE" ]; then
+    echo "note: $OVERRIDE is not ours; left in place"
+fi
+rm -f "$BIN_DIR/ygg-ghostty" "$CFG_HOME/yggdrasil-pet/pad"
+if command -v update-desktop-database >/dev/null && [ -d "$APP_DIR" ]; then
+    update-desktop-database "$APP_DIR" || true
+fi
+
+# Migration: a pre-amendment install edited the global Ghostty config.
+if [ -f "$GHOSTTY" ] && [ -f "$GHOSTTY.bak-yggdrasil" ] && grep -qx 'window-padding-y = 96,14' "$GHOSTTY"; then
+    orig="$(grep -m1 '^window-padding-y' "$GHOSTTY.bak-yggdrasil" || true)"
+    if [ -n "$orig" ]; then
+        orig_esc="$(printf '%s' "$orig" | sed 's/[&|\\]/\\&/g')"
+        sed -i "s|^window-padding-y = 96,14\$|$orig_esc|" "$GHOSTTY"
+        echo "restored '$orig' in $GHOSTTY (pre-amendment install)"
+        cmp -s "$GHOSTTY" "$GHOSTTY.bak-yggdrasil" && rm -f "$GHOSTTY.bak-yggdrasil"
     fi
 fi
 
@@ -60,4 +76,4 @@ fi
 # Binaries.
 rm -f "$BIN_DIR/yggd" "$BIN_DIR/ygg-emit"
 
-echo "yggdrasil-pet uninstalled. Config kept in $CFG_HOME/yggdrasil-pet. Restart terminals to apply padding."
+echo "yggdrasil-pet uninstalled. Config kept in $CFG_HOME/yggdrasil-pet."

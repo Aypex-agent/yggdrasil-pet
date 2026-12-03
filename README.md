@@ -13,14 +13,30 @@ Claude Code is wired up through hooks and the `ygg-emit` sender.
 ./install.sh
 ```
 
-This builds with cargo, installs `yggd` and `ygg-emit` to `~/.local/bin`,
-creates `~/.config/yggdrasil-pet/config.toml` if absent, sets Ghostty's
-`window-padding-y = 14` to `96,14` (backup: `config.bak-yggdrasil`), installs
-and enables the `yggd` systemd user unit, and adds `ygg-emit --claude` hooks
-for 11 Claude Code events to `~/.claude/settings.json` (backup:
+This builds with cargo, installs `yggd`, `ygg-emit` and the `ygg-ghostty`
+wrapper to `~/.local/bin`, creates `~/.config/yggdrasil-pet/config.toml` if
+absent, writes the `pad` value from it to `~/.config/yggdrasil-pet/pad`,
+installs and enables the `yggd` systemd user unit, and adds `ygg-emit --claude`
+hooks for 11 Claude Code events to `~/.claude/settings.json` (backup:
 `settings.json.bak-yggdrasil`). Existing hooks are left alone, and events that
-already have a `ygg-emit` hook are skipped. The script asks before running
-`omarchy-restart-terminal`, which closes all terminal windows.
+already have a `ygg-emit` hook are skipped.
+
+Padding is agent-only. Ghostty's own config is never edited. Install generates
+`$XDG_DATA_HOME/applications/com.mitchellh.ghostty.desktop` (default
+`~/.local/share/applications`) from the system entry, with `Exec=` and
+`TryExec=` pointing at `ygg-ghostty`. The wrapper adds
+`--window-padding-y=<pad>,14` only when the launch has
+`--class=org.omarchy.agent`; every other Ghostty launch passes through
+unchanged. Install aborts if that desktop file exists and was not written by
+yggdrasil-pet (it lacks the `# yggdrasil-pet` marker line).
+
+Terminals are not restarted, since that would kill running agent sessions.
+Close all agent terminals and open a new one from the bar button to pick up the
+padding.
+
+Risk: if Omarchy changes how agent terminals launch (the class, or bypassing
+`xdg-terminal-exec` and this desktop entry), the padding disappears;
+`yggd --debug` shows the band over text.
 
 ## Uninstall
 
@@ -28,8 +44,12 @@ already have a `ygg-emit` hook are skipped. The script asks before running
 ./uninstall.sh
 ```
 
-Removes only `ygg-emit` hooks, restores the Ghostty padding line, disables and
-removes the unit, and deletes the binaries. The config directory is kept.
+Removes only `ygg-emit` hooks, the wrapper, the desktop override (only if it
+carries the marker) and the pad file, disables and removes the unit, and
+deletes the binaries. The config directory is kept. As a migration for installs
+made before agent-only padding, if `~/.config/ghostty/config` still has
+`window-padding-y = 96,14` and `config.bak-yggdrasil` exists, that line is
+restored to the backup's value.
 
 ## Environment switches
 
@@ -37,10 +57,9 @@ removes the unit, and deletes the binaries. The config directory is kept.
 |----------|--------|
 | `YGG_SKIP_SYSTEMD=1` | Skip every `systemctl` call. |
 | `YGG_SKIP_BUILD=1` | Skip `cargo build`; copy from `target/release` if present. |
-| `YGG_ASSUME_YES=1` | Restart terminals without prompting. |
-| `YGG_NO_RESTART=1` | Never restart terminals. |
+| `YGG_ASSUME_YES`, `YGG_NO_RESTART` | Accepted but unused; install never restarts terminals. |
 
-All paths derive from `$HOME` and `$XDG_CONFIG_HOME` (default `$HOME/.config`),
+All paths derive from `$HOME`, `$XDG_CONFIG_HOME` (default `$HOME/.config`) and `$XDG_DATA_HOME` (default `$HOME/.local/share`),
 so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 
 ## Configuration

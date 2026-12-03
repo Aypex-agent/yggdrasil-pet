@@ -5,7 +5,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CFG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 BIN_DIR="$HOME/.local/bin"
-GHOSTTY="$CFG_HOME/ghostty/config"
 SETTINGS="$HOME/.claude/settings.json"
 UNIT_DIR="$CFG_HOME/systemd/user"
 CONF_DIR="$CFG_HOME/yggdrasil-pet"
@@ -33,17 +32,32 @@ done
 mkdir -p "$CONF_DIR"
 [ -e "$CONF_DIR/config.toml" ] || cp "$ROOT/config/config.example.toml" "$CONF_DIR/config.toml"
 
-# 3. Ghostty padding (headroom above the terminal for the overlay band).
-changed_ghostty=0
-if [ -f "$GHOSTTY" ] && grep -qx 'window-padding-y = 14' "$GHOSTTY"; then
-    [ -e "$GHOSTTY.bak-yggdrasil" ] || cp -p "$GHOSTTY" "$GHOSTTY.bak-yggdrasil"
-    sed -i 's/^window-padding-y = 14$/window-padding-y = 96,14/' "$GHOSTTY"
-    changed_ghostty=1
-elif [ -f "$GHOSTTY" ] && grep -qx 'window-padding-y = 96,14' "$GHOSTTY"; then
-    echo "ghostty padding already set"
-else
-    echo "note: no 'window-padding-y = 14' line in $GHOSTTY; set window-padding-y manually" >&2
+# 3. Agent-only padding: a Ghostty wrapper plus a per-user desktop entry that
+#    overrides the system one. The global Ghostty config is never touched.
+SYS_DESKTOP=/usr/share/applications/com.mitchellh.ghostty.desktop
+APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+OVERRIDE="$APP_DIR/com.mitchellh.ghostty.desktop"
+MARKER='# yggdrasil-pet'
+if [ ! -f "$SYS_DESKTOP" ]; then
+    echo "missing $SYS_DESKTOP; is Ghostty installed? Cannot build the agent-padding entry." >&2
+    exit 1
 fi
+if [ -e "$OVERRIDE" ] && ! grep -qxF "$MARKER" "$OVERRIDE"; then
+    echo "$OVERRIDE exists and was not written by yggdrasil-pet; refusing to overwrite it." >&2
+    echo "Move it aside and rerun install.sh." >&2
+    exit 1
+fi
+install -m 755 "$ROOT/ghostty/ygg-ghostty" "$BIN_DIR/ygg-ghostty"
+pad="$(sed -n 's/^[[:space:]]*pad[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONF_DIR/config.toml" | head -n1)"
+echo "${pad:-96}" > "$CONF_DIR/pad"
+mkdir -p "$APP_DIR"
+home_esc="$(printf '%s' "$HOME" | sed 's/[&|\\]/\\&/g')"
+sed -e "1i $MARKER" \
+    -e "s|^TryExec=.*|TryExec=$home_esc/.local/bin/ygg-ghostty|" \
+    -e "s|^Exec=ghostty --gtk-single-instance=true|Exec=$home_esc/.local/bin/ygg-ghostty --gtk-single-instance=true|" \
+    "$SYS_DESKTOP" > "$OVERRIDE.tmp"
+mv "$OVERRIDE.tmp" "$OVERRIDE"
+if command -v update-desktop-database >/dev/null; then update-desktop-database "$APP_DIR" || true; fi
 
 # 4. systemd user unit.
 mkdir -p "$UNIT_DIR"
@@ -73,17 +87,5 @@ jq --argjson events "$events_json" --arg cmd "$BIN_DIR/ygg-emit --claude" '
 chmod --reference="$SETTINGS" "$tmp"
 mv "$tmp" "$SETTINGS"
 
-# Terminal restart (closes the user's terminals, so ask).
-if [ "$changed_ghostty" = 1 ] && [ "${YGG_NO_RESTART:-}" != 1 ]; then
-    if [ "${YGG_ASSUME_YES:-}" = 1 ]; then
-        ans=y
-    else
-        printf 'Restart terminals now to apply padding? This CLOSES all terminal windows. [y/N] '
-        read -r ans || ans=n
-    fi
-    case "$ans" in
-        y|Y) omarchy-restart-terminal ;;
-        *)   echo "Skipped. Restart terminals later to apply the padding." ;;
-    esac
-fi
+echo "Close all agent terminals and open a new one from the bar button to pick up the padding."
 echo "yggdrasil-pet installed."
