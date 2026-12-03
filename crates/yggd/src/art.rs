@@ -1,4 +1,3 @@
-#![allow(dead_code)] // fields are read by the sprite skins that land after this module
 //! Paper-doll art sets: the `parts.json` manifest plus PNG files, loaded into
 //! Cairo surfaces. The raven half and the branch half load independently; a
 //! missing or broken half logs one line and is `None`, so the caller falls
@@ -8,7 +7,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Component, Path, PathBuf};
 
-use cairo::ImageSurface;
+use cairo::{Format, ImageSurface};
 use serde_json::Value;
 use ygg_core::config::Config;
 
@@ -29,12 +28,14 @@ pub struct Part {
     pub accent_mask: Option<ImageSurface>,
 }
 
+#[allow(dead_code)] // read by the sprite branch skin (next task)
 pub struct Slice {
     pub image: ImageSurface,
     pub centreline: Vec<(f64, f64)>,
     pub perch: Vec<(f64, f64)>,
 }
 
+#[allow(dead_code)] // read by the sprite branch skin (next task)
 pub struct BranchArt {
     pub height: f64,
     pub tip: Slice,
@@ -119,6 +120,16 @@ fn load_png(dir: &Path, rel: &str) -> Res<ImageSurface> {
     ImageSurface::create_from_png(&mut BufReader::new(f)).map_err(|e| format!("{rel}: {e}"))
 }
 
+/// `create_from_png` gives `Format::Rgb24` for a PNG without an alpha channel,
+/// which would read as fully opaque. Every raven image and mask needs alpha.
+fn require_alpha(what: &str, s: &ImageSurface) -> Res<()> {
+    if s.format() == Format::ARgb32 {
+        Ok(())
+    } else {
+        Err(format!("{what}: PNG has no alpha channel"))
+    }
+}
+
 fn pair(v: Option<&Value>, what: &str) -> Res<(f64, f64)> {
     match v.and_then(Value::as_array).map(Vec::as_slice) {
         Some([a, b]) => match (a.as_f64(), b.as_f64()) {
@@ -134,6 +145,7 @@ fn load_mask(dir: &Path, part: &str, key: &str, v: &Value, image: &ImageSurface)
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(rel)) => {
             let m = load_png(dir, rel)?;
+            require_alpha(rel, &m)?;
             if (m.width(), m.height()) != (image.width(), image.height()) {
                 return Err(format!("{part}.{key}: {}x{} but the part is {}x{}", m.width(), m.height(), image.width(), image.height()));
             }
@@ -157,6 +169,7 @@ fn load_raven(dir: &Path, v: &Value) -> Res<RavenArt> {
         let origin = pair(p.get("origin"), &format!("{name}.origin"))?;
         let pivot = pair(p.get("pivot"), &format!("{name}.pivot"))?;
         let image = load_png(dir, file)?;
+        require_alpha(file, &image)?;
         let eye_mask = load_mask(dir, name, "eye_mask", p, &image)?;
         let accent_mask = load_mask(dir, name, "accent_mask", p, &image)?;
         parts.push(Part { name: name.to_owned(), image, origin, pivot, z, eye_mask, accent_mask });
@@ -219,6 +232,75 @@ fn load_branch(dir: &Path, v: &Value) -> Res<BranchArt> {
     })
 }
 
+/// A tiny raven art set with known solid colours, for the sprite skin's tests.
+#[cfg(test)]
+pub(crate) mod sprite_fixture {
+    use super::*;
+    use cairo::Context;
+    use serde_json::json;
+
+    pub const LEGS: (u8, u8, u8) = (200, 40, 40);
+    pub const BODY: (u8, u8, u8) = (40, 40, 200);
+    pub const TAIL: (u8, u8, u8) = (40, 200, 200);
+    pub const WING_FAR: (u8, u8, u8) = (200, 200, 40);
+    pub const HEAD: (u8, u8, u8) = (40, 200, 40);
+    pub const WING_NEAR: (u8, u8, u8) = (200, 40, 200);
+    /// The eye's pixel within the head image.
+    pub const EYE_PIXEL: (i32, i32) = (4, 1);
+
+    fn solid(path: &Path, w: i32, h: i32, c: (u8, u8, u8), only: Option<(i32, i32)>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let s = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+        let cx = Context::new(&s).unwrap();
+        cx.set_source_rgb(f64::from(c.0) / 255.0, f64::from(c.1) / 255.0, f64::from(c.2) / 255.0);
+        match only {
+            Some((x, y)) => cx.rectangle(f64::from(x), f64::from(y), 1.0, 1.0),
+            None => cx.rectangle(0.0, 0.0, f64::from(w), f64::from(h)),
+        }
+        cx.fill().unwrap();
+        if only.is_none() {
+            // Cairo writes a fully opaque ARGB32 surface as an RGB PNG with
+            // no alpha channel; one clear corner keeps the alpha channel.
+            cx.set_operator(cairo::Operator::Clear);
+            cx.rectangle(0.0, 0.0, 1.0, 1.0);
+            cx.fill().unwrap();
+        }
+        drop(cx);
+        s.write_to_png(&mut File::create(path).unwrap()).unwrap();
+    }
+
+    /// Writes the raven half (no branch). Feet at the origin, facing right:
+    /// legs, body and tail on the ground line; the head sits directly on the
+    /// body; the near wing starts over the body with its pivot to its left.
+    /// `head.png` is solid HEAD with a one-pixel eye mask at `EYE_PIXEL`.
+    pub fn write(dir: &Path) {
+        // (name, size, origin, pivot, colour)
+        type Spec = (&'static str, (i32, i32), (i32, i32), (i32, i32), (u8, u8, u8));
+        let spec: [Spec; 6] = [
+            ("tail", (6, 4), (-14, -12), (-8, -10), TAIL),
+            ("wing_far", (8, 4), (-6, -16), (-7, -14), WING_FAR),
+            ("legs", (6, 4), (-3, -4), (0, -4), LEGS),
+            ("body", (16, 10), (-8, -14), (0, -9), BODY),
+            ("head", (6, 6), (4, -20), (6, -14), HEAD),
+            ("wing_near", (8, 4), (-6, -12), (-7, -10), WING_NEAR),
+        ];
+        let mut parts = Vec::new();
+        for (z, (name, (w, h), origin, pivot, c)) in spec.into_iter().enumerate() {
+            solid(&dir.join(format!("raven/{name}.png")), w, h, c, None);
+            let mut part = json!({"name": name, "file": format!("raven/{name}.png"),
+                "origin": [origin.0, origin.1], "pivot": [pivot.0, pivot.1], "z": z,
+                "eye_mask": null, "accent_mask": null});
+            if name == "head" {
+                solid(&dir.join("raven/head_eye.png"), w, h, (255, 255, 255), Some(EYE_PIXEL));
+                part["eye_mask"] = json!("raven/head_eye.png");
+            }
+            parts.push(part);
+        }
+        let m = json!({"version": 1, "raven": {"parts": parts, "beak_tip": [11, -17]}});
+        std::fs::write(dir.join("parts.json"), serde_json::to_string_pretty(&m).unwrap()).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +313,11 @@ mod tests {
         let cx = Context::new(&s).unwrap();
         cx.set_source_rgba(0.2, 0.2, 0.3, 1.0);
         cx.paint().unwrap();
+        // Cairo writes a fully opaque surface as an RGB PNG; one clear pixel
+        // keeps the alpha channel the loader requires.
+        cx.set_operator(cairo::Operator::Clear);
+        cx.rectangle(0.0, 0.0, 1.0, 1.0);
+        cx.fill().unwrap();
         drop(cx);
         s.write_to_png(&mut File::create(path).unwrap()).unwrap();
     }
@@ -305,6 +392,34 @@ mod tests {
         let body = r.unwrap().parts.into_iter().find(|p| p.name == "body").unwrap();
         assert!(body.eye_mask.is_some());
         assert!(body.accent_mask.is_none());
+    }
+
+    /// A PNG without an alpha channel loads as `Rgb24`, which would read as
+    /// fully opaque; the raven half must be rejected, the branch kept.
+    fn rgb_png(path: &Path, w: i32, h: i32) {
+        let s = ImageSurface::create(Format::Rgb24, w, h).unwrap();
+        s.write_to_png(&mut File::create(path).unwrap()).unwrap();
+        let back = ImageSurface::create_from_png(&mut File::open(path).unwrap()).unwrap();
+        assert_eq!(back.format(), Format::Rgb24, "fixture really has no alpha");
+    }
+
+    #[test]
+    fn part_image_without_alpha_rejects_the_raven_half() {
+        let t = tempfile::tempdir().unwrap();
+        write_fixture(t.path());
+        rgb_png(&t.path().join("raven/head.png"), 20, 30);
+        let (r, b) = load_art(t.path());
+        assert!(r.is_none());
+        assert!(b.is_some());
+    }
+
+    #[test]
+    fn mask_without_alpha_rejects_the_raven_half() {
+        let t = fixture_with(|m| m["raven"]["parts"][3]["eye_mask"] = json!("raven/body_eye.png"));
+        rgb_png(&t.path().join("raven/body_eye.png"), 20, 30);
+        let (r, b) = load_art(t.path());
+        assert!(r.is_none());
+        assert!(b.is_some());
     }
 
     #[test]

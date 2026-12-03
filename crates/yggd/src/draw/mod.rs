@@ -6,6 +6,7 @@ pub mod procedural_raven;
 pub mod raven;
 pub mod shapes;
 pub mod skin;
+pub mod sprite_raven;
 
 use gtk4::cairo::Context;
 use ygg_core::geometry::Rect;

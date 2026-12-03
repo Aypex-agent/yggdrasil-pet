@@ -27,6 +27,7 @@ use ygg_core::session::{PerchView, SessionStore, WindowRef};
 use draw::procedural_branch::ProceduralBranch;
 use draw::procedural_raven::ProceduralRaven;
 use draw::skin::RavenSkin;
+use draw::sprite_raven::SpriteRaven;
 use perch::Perch;
 use tracker::{TrackerState, TrackerUpdate};
 
@@ -218,11 +219,10 @@ fn main() -> glib::ExitCode {
         // The perch window is hidden most of the time; keep the app alive regardless.
         std::mem::forget(app.hold());
         let config = load_config();
-        // Tasks 4 and 5 build sprite skins from this; until then it only logs.
         if let Some(w) = art::config_art_dir_warning(&config) {
             eprintln!("{w}");
         }
-        let _art = match art::art_dir(&config) {
+        let (raven_art, _branch_art) = match art::art_dir(&config) {
             Some(dir) => {
                 let (raven, branch) = art::load_art(&dir);
                 eprintln!(
@@ -238,7 +238,11 @@ fn main() -> glib::ExitCode {
                 (None, None)
             }
         };
-        let raven_skin: Rc<dyn RavenSkin> = Rc::new(ProceduralRaven);
+        // The summons overlay shares this skin.
+        let raven_skin: Rc<dyn RavenSkin> = match raven_art {
+            Some(art) => Rc::new(SpriteRaven::new(art)),
+            None => Rc::new(ProceduralRaven),
+        };
         let perch = Perch::new(app, raven_skin.clone(), Rc::new(ProceduralBranch));
         perch.set_config(&config, debug);
         let store = SessionStore::new(
