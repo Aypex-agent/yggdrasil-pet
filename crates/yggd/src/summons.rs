@@ -320,6 +320,19 @@ mod tests {
     }
 
     #[test]
+    fn the_drawn_peek_pecks_only_on_a_repeat() {
+        // 0.61 s is the middle of the first jab.
+        let peek = |repeat| {
+            summons_frame(0.61, Corner::BottomRight, CueKind::Summons, repeat, W, H)
+                .into_iter()
+                .find(|f| f.mode == RavenMode::Peek)
+                .expect("the peek is on screen")
+        };
+        assert!(peek(1).peck > 0.99, "{}", peek(1).peck);
+        assert_eq!(peek(0).peck, 0.0);
+    }
+
+    #[test]
     fn waiting_peek_never_pecks() {
         assert!((0..=800).all(|i| peck_at(i as f64 * 0.005, 1, CueKind::Peek) == 0.0));
     }

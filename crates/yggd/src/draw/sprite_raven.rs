@@ -274,9 +274,20 @@ mod tests {
 
     #[test]
     fn nearest_at_six_x() {
+        assert_crisp_at_six_x(&pose());
+    }
+
+    #[test]
+    fn nearest_at_six_x_while_rotated() {
+        // Every moving part turned: wings spread, head tilted and pecking.
+        assert_crisp_at_six_x(&RavenPose { spread: 0.7, head_tilt: 0.14, peck: 0.6, ..pose() });
+    }
+
+    /// At 6x every pixel is fully clear or fully opaque, in a fixture colour.
+    fn assert_crisp_at_six_x(p: &RavenPose) {
         let (_t, s) = skin();
         let pal = Palette::fallback_cybr();
-        let img = render(&s, &pal, &pose(), 6.0);
+        let img = render(&s, &pal, p, 6.0);
         let eye = mix(pal.huginn_idle, pal.huginn_active, 0.5);
         let mut allowed: Vec<[u8; 3]> =
             [fx::LEGS, fx::BODY, fx::TAIL, fx::WING_FAR, fx::HEAD, fx::WING_NEAR].iter().map(|c| [c.0, c.1, c.2]).collect();
