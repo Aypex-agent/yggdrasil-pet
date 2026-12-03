@@ -23,7 +23,7 @@ pub fn map_claude_hook(hook: &Value, agent_pid: u32) -> Option<Event> {
         "PreCompact" => EventKind::MemoryRead,
         "PermissionRequest" => EventKind::Attention,
         "Notification" => match hook.get("notification_type").and_then(Value::as_str) {
-            Some("permission_prompt" | "elicitation_dialog") => EventKind::Attention,
+            Some("permission_prompt" | "elicitation_dialog" | "agent_needs_input") => EventKind::Attention,
             Some("idle_prompt") => EventKind::Waiting,
             Some(_) => return None,
             None => {
@@ -141,6 +141,11 @@ mod tests {
     #[test]
     fn maps_notification_elicitation_dialog_to_attention() {
         assert_eq!(kind(notif(Some("elicitation_dialog"), "x")), Some(EventKind::Attention));
+    }
+
+    #[test]
+    fn maps_notification_agent_needs_input() {
+        assert_eq!(kind(notif(Some("agent_needs_input"), "x")), Some(EventKind::Attention));
     }
 
     #[test]
