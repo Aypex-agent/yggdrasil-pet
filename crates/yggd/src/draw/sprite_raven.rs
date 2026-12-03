@@ -521,3 +521,64 @@ mod tests {
         assert_eq!(m.beak_tip, (11.0, -17.0));
     }
 }
+
+/// A manual check of real art, not a regression test: with `YGGD_ART_CHECK_DIR`
+/// set to a packed art dir, print each raven's metrics and render it at 1x,
+/// 4x and 8x, glow 0 and 1, into `YGGD_ART_CHECK_OUT` (default `/tmp`):
+/// `YGGD_ART_CHECK_DIR=/path cargo test -p yggd art_check -- --ignored --nocapture`.
+#[cfg(test)]
+mod art_check {
+    use super::*;
+    use crate::art::load_art;
+    use gtk4::cairo::{Format, ImageSurface};
+    use std::path::PathBuf;
+    use ygg_core::protocol::Actor;
+
+    #[test]
+    #[ignore = "needs YGGD_ART_CHECK_DIR"]
+    fn render_real_art() {
+        let Ok(dir) = std::env::var("YGGD_ART_CHECK_DIR") else { return };
+        let out = PathBuf::from(std::env::var("YGGD_ART_CHECK_OUT").unwrap_or_else(|_| "/tmp".into()));
+        let arts = load_art(std::path::Path::new(&dir)).0;
+        let pal = Palette::fallback_cybr();
+        for (who, art) in [(Actor::Huginn, arts.huginn), (Actor::Muninn, arts.muninn)] {
+            let name = if who == Actor::Huginn { "huginn" } else { "muninn" };
+            let Some(art) = art else {
+                println!("{name}: not loaded");
+                continue;
+            };
+            let sk = SpriteRaven::new(art);
+            let m = sk.metrics();
+            println!("{name}: half_span {} height {} beak_tip {:?}", m.half_span, m.height, m.beak_tip);
+            for scale in [1.0, 4.0, 8.0] {
+                for glow in [0.0, 1.0] {
+                    let (w, h) = (((m.half_span * 2.0 + 12.0) * scale) as i32, ((m.height + 16.0) * scale) as i32);
+                    let surf = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+                    {
+                        let cr = Context::new(&surf).unwrap();
+                        cr.set_source_rgb(0.06, 0.08, 0.13);
+                        cr.paint().unwrap();
+                        let feet = (f64::from(w) / 2.0, f64::from(h) - 6.0 * scale);
+                        cr.translate(feet.0, feet.1);
+                        cr.scale(scale, scale);
+                        let pose = RavenPose {
+                            who,
+                            x: 0.0,
+                            y: 0.0,
+                            facing: 1,
+                            stretch: 1.0,
+                            head_tilt: 0.0,
+                            spread: 0.0,
+                            glow,
+                            peck: 0.0,
+                        };
+                        sk.draw(&cr, &pal, &pose);
+                    }
+                    let path = out.join(format!("{name}_{}x_glow{}.png", scale as i32, glow as i32));
+                    surf.write_to_png(&mut std::fs::File::create(&path).unwrap()).unwrap();
+                    println!("  wrote {}", path.display());
+                }
+            }
+        }
+    }
+}

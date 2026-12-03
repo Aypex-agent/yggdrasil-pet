@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from .assemble import AssembleError, assemble
 from .branch import SeamError, branch
 from .common import KEY, KEY_TOL, PALETTE
 from .contact import contact
@@ -36,6 +37,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("in_dir")
     p.add_argument("out_dir")
 
+    p = sub.add_parser("assemble", help="reduce a raven's cut parts into packable sprites")
+    p.add_argument("--parts", required=True, help="dir with head/wing_near/tail/legs/body.png")
+    p.add_argument("--scale", type=float, default=1 / 16)
+    p.add_argument("--feet", help="X,Y in source px (default: bottom row of legs.png)")
+    p.add_argument("--palette", default=str(PALETTE))
+    p.add_argument("--out", required=True)
+
     p = sub.add_parser("branch", help="slice the branch and derive its lines")
     p.add_argument("--cuts", required=True, help="TIP_END,BASE_START (x pixels)")
     p.add_argument("--height", type=int, default=48)
@@ -47,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raven", help="one raven set both ravens share")
     p.add_argument("--huginn", help="Huginn's own set (with --muninn; not with --raven)")
     p.add_argument("--muninn", help="Muninn's own set")
-    p.add_argument("--branch", required=True)
+    p.add_argument("--branch", help="output of `branch` (or --no-branch)")
+    p.add_argument("--no-branch", action="store_true", help="leave the branch out; yggd draws it procedurally")
     p.add_argument("--out", required=True)
 
     a = ap.parse_args(argv)
@@ -62,13 +71,22 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "reduce":
             done = reduce_dir(a.in_dir, a.out_dir, a.scale, a.palette)
             print(f"reduced {len(done)} images to {a.out_dir}")
+        elif a.cmd == "assemble":
+            feet = tuple(float(v) for v in a.feet.split(",")) if a.feet else None
+            doc = assemble(a.parts, a.scale, a.out, feet=feet, palette=a.palette)["raven"]
+            print(f"feet (source px): {doc['feet_source'][0]},{doc['feet_source'][1]}; scale {doc['scale']}")
+            for q in doc["parts"]:
+                print(f"  {q['name']}: origin {q['origin']} pivot {q['pivot']} z {q['z']}")
+            print(f"  beak_tip {doc['beak_tip']}")
         elif a.cmd == "branch":
             tip, base = (int(v) for v in a.cuts.split(","))
             branch(a.input, a.out_dir, (tip, base), a.height, a.force)
         elif a.cmd == "pack":
+            if (a.branch is None) == (not a.no_branch):
+                raise PackError("give exactly one of --branch DIR or --no-branch")
             pack(a.raven, a.branch, a.out, huginn_dir=a.huginn, muninn_dir=a.muninn)
             print(f"art set written and validated: {a.out}")
-    except (SeamError, PackError) as e:
+    except (SeamError, PackError, AssembleError) as e:
         print(f"ygg-art {a.cmd}: {e}", file=sys.stderr)
         return 1
     return 0

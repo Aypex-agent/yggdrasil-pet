@@ -175,3 +175,20 @@ def test_cli_pack_per_raven_and_conflict(tmp_path, capsys):
     validate(out)
     assert main(["pack", "--raven", str(rv), "--huginn", str(hu), "--branch", str(br), "--out", str(tmp_path / "x")]) == 1
     assert "--raven" in capsys.readouterr().err
+
+
+def test_pack_without_branch_is_valid(tmp_path):
+    rv, _ = inputs(tmp_path)
+    hu = raven_dir(tmp_path, "hu")
+    out = tmp_path / "art"
+    assert main(["pack", "--huginn", str(hu), "--no-branch", "--out", str(out)]) == 0
+    doc = json.loads((out / "parts.json").read_text())
+    assert "branch" not in doc and "huginn" in doc
+    validate(out)
+    assert not (out / "branch").exists()
+
+
+def test_cli_pack_needs_branch_or_no_branch(tmp_path, capsys):
+    hu = raven_dir(tmp_path, "hu")
+    assert main(["pack", "--huginn", str(hu), "--out", str(tmp_path / "x")]) == 1
+    assert "--branch" in capsys.readouterr().err

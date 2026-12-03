@@ -32,12 +32,22 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
   or perch differ by more than 2 px between x=0 and x=width. Both are reported.
   The tip cut must be at least one middle tile wide (`TIP_END >= BASE_START -
   TIP_END`); this fails even with `--force`.
-- `pack (--raven DIR | --huginn DIR [--muninn DIR] | --muninn DIR) --branch DIR --out assets/art`:
+- `assemble --parts DIR [--scale 0.0625] [--feet X,Y] --out DIR`: turns a raven's
+  five full-canvas cuts (`head`, `wing_near`, `tail`, `legs`, `body`.png) into
+  packable art: one shared box downscale (via `reduce`), crop to each part's
+  opaque box, `wing_far` (the near wing darkened to `dark`/`plume_mid`, offset
+  -2,-1, no masks), integer origins and joint pivots from the overlap with the
+  body (shoulder = front 30% of the wing overlap), z tail 0, wing_far 1, legs 2,
+  body 3, head 4, wing_near 5, `beak_tip` from the head's right-most pixel, and
+  `parts.json` (`{"raven": ...}`). `--feet` defaults to the mid of legs.png's
+  bottom row (the control silhouette uses 512,900); the value used is printed.
+- `pack (--raven DIR | --huginn DIR [--muninn DIR] | --muninn DIR) (--branch DIR | --no-branch) --out assets/art`:
   writes `parts.json`, validates it the way `crates/yggd/src/art.rs` does, and
   copies the PNGs (always as RGBA). `--raven` is one set both ravens share
   (files go under `raven/`); `--huginn` and `--muninn` give each its own art
   (under `huginn/` and `muninn/`; one alone leaves the other procedural).
-  `--raven` together with either of the others is an error.
+  `--raven` together with either of the others is an error. `--no-branch` omits
+  the branch section (yggd then draws it procedurally).
 
 Polylines follow the art format: y is measured from the slice image's bottom
 edge, upward negative (`y = row - image_height`), sampled every 4 px and ending

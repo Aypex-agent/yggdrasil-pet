@@ -88,6 +88,8 @@ def validate(root: str | Path) -> None:
     for key in ("raven", "huginn", "muninn"):
         if key in doc:
             _validate_raven(root, doc[key] or {}, key)
+    if "branch" not in doc:  # a raven-only set: the loader draws the branch procedurally
+        return
     br = doc.get("branch") or {}
     h = br.get("height")
     if not isinstance(h, (int, float)) or isinstance(h, bool):
@@ -134,27 +136,29 @@ def _pack_raven(raven_dir: Path, out: Path, sub: str) -> dict:
     return {"parts": parts, "beak_tip": rv["beak_tip"]}
 
 
-def pack(raven_dir: str | Path | None, branch_dir: str | Path, out: str | Path, *,
+def pack(raven_dir: str | Path | None, branch_dir: str | Path | None, out: str | Path, *,
          huginn_dir: str | Path | None = None, muninn_dir: str | Path | None = None) -> None:
     """Each raven directory holds parts.json (parts, beak_tip; file paths
     relative to it) and the PNGs. RAVEN_DIR is one set both ravens share;
     HUGINN_DIR and/or MUNINN_DIR give each its own art (a missing one is
     drawn procedurally). The two styles cannot be mixed. BRANCH_DIR holds
-    branch.json from `branch`."""
+    branch.json from `branch`; None leaves the branch out (procedural)."""
     if raven_dir is not None and (huginn_dir is not None or muninn_dir is not None):
         raise PackError("--raven cannot be combined with --huginn/--muninn")
     if raven_dir is None and huginn_dir is None and muninn_dir is None:
         raise PackError("give --raven (shared) or --huginn and/or --muninn")
-    branch_dir, out = Path(branch_dir), Path(out)
-    br = json.loads((branch_dir / "branch.json").read_text())
+    out = Path(out)
     doc: dict = {"version": 1}
     for key, d in (("raven", raven_dir), ("huginn", huginn_dir), ("muninn", muninn_dir)):
         if d is not None:
             doc[key] = _pack_raven(Path(d), out, key)
-    doc["branch"] = {"height": br["height"]}
-    for s in ("tip", "middle", "base"):
-        _copy_rgba(branch_dir / br[s]["file"], out / "branch" / br[s]["file"])
-        doc["branch"][s] = {**br[s], "file": f"branch/{br[s]['file']}"}
+    if branch_dir is not None:
+        branch_dir = Path(branch_dir)
+        br = json.loads((branch_dir / "branch.json").read_text())
+        doc["branch"] = {"height": br["height"]}
+        for s in ("tip", "middle", "base"):
+            _copy_rgba(branch_dir / br[s]["file"], out / "branch" / br[s]["file"])
+            doc["branch"][s] = {**br[s], "file": f"branch/{br[s]['file']}"}
     out.mkdir(parents=True, exist_ok=True)
     (out / "parts.json").write_text(json.dumps(doc, indent=2) + "\n")
     validate(out)
