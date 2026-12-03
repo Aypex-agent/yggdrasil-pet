@@ -1,0 +1,41 @@
+# cybr — Omarchy port of the cybrcore "lucid" palette (cybrcolors)
+# https://github.com/cybrcore/cybrcolors
+#   no0 #030408  no1 #05070D  no2 #0A0E1A   (blacks)
+#   re0 #EA0026  re1 #5F0214  re2 #31030E   (red — primary)
+#   gr0 #00FF41  gr1 #02681F  gr2 #023613   (green — active)
+#   wh0 #8C91A2  wh1 #3A3C46  wh2 #1E2027   (white/grey text)
+
+mode = "dark"
+
+accent = "#EA0026"
+selection = "#5F0214"
+muted = "#4A5C91"
+
+background = "#05070D"
+dark_background = "#030408"
+darker_background = "#020306"
+lighter_background = "#1F273F"
+
+foreground = "#8C91A2"
+dark_foreground = "#3A3C46"
+light_foreground = "#A3A7B2"
+bright_foreground = "#C2C5CE"
+
+selection_foreground = "#030408"
+selection_background = "#EA0026"
+
+red = "#EA0026"
+yellow = "#FCD800"
+orange = "#FD6000"
+green = "#00FF41"
+cyan = "#00C5D5"
+blue = "#2F62FF"
+magenta = "#A828FF"
+brown = "#672905"
+
+bright_red = "#EA0026"
+bright_yellow = "#FCD800"
+bright_green = "#00FF41"
+bright_cyan = "#00C5D5"
+bright_blue = "#5C84F5"
+bright_magenta = "#FF1DBA"

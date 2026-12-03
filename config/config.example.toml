@@ -1,0 +1,17 @@
+# yggdrasil-pet configuration. Every key is optional; values shown are defaults.
+
+# Height of the overlay band above the terminal's top edge, in pixels
+# (56 headroom for the ravens + 40 for the branch).
+pad = 96
+
+# Vertical nudge of the band, in pixels (negative moves it up).
+offset_y = 0
+
+# Frame rates: while an agent is active, and while idle. Hidden uses 0.
+fps_active = 60
+fps_idle = 30
+
+# Horizontal lanes the ravens may walk, as [start, end] pixel pairs along the
+# branch. Empty means use the whole width. To tune: run `yggd --debug` to draw
+# the lanes, edit them here, and restart.
+lanes = []
