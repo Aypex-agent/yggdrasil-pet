@@ -5,11 +5,13 @@ pub struct Config {
     pub lanes: Vec<(i32, i32)>,
     pub fps_active: u32,
     pub fps_idle: u32,
+    /// Milliseconds the perch takes to ease toward a new rect; 0 snaps.
+    pub ease_ms: u32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { pad: 96, offset_y: 0, lanes: Vec::new(), fps_active: 60, fps_idle: 30 }
+        Config { pad: 96, offset_y: 0, lanes: Vec::new(), fps_active: 60, fps_idle: 30, ease_ms: 150 }
     }
 }
 
@@ -47,6 +49,9 @@ impl Config {
         if let Some(v) = t.get("fps_idle").and_then(int).and_then(|v| u32::try_from(v).ok()) {
             c.fps_idle = v;
         }
+        if let Some(v) = t.get("ease_ms").and_then(int).and_then(|v| u32::try_from(v).ok()) {
+            c.ease_ms = v;
+        }
         if let Some(v) = t.get("lanes").and_then(lanes) {
             c.lanes = v;
         }
@@ -66,6 +71,7 @@ mod tests {
         assert!(c.lanes.is_empty());
         assert_eq!(c.fps_active, 60);
         assert_eq!(c.fps_idle, 30);
+        assert_eq!(c.ease_ms, 150);
     }
 
     #[test]
@@ -86,6 +92,13 @@ mod tests {
         assert_eq!(c.pad, 96);
         assert_eq!(c.offset_y, -4);
         assert_eq!(c.fps_idle, 30);
+    }
+
+    #[test]
+    fn config_ease_ms() {
+        assert_eq!(Config::from_toml("ease_ms = 0\n").ease_ms, 0);
+        assert_eq!(Config::from_toml("ease_ms = 300\n").ease_ms, 300);
+        assert_eq!(Config::from_toml("ease_ms = -5\n").ease_ms, 150);
     }
 
     #[test]

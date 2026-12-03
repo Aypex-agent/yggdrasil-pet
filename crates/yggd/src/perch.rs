@@ -1,0 +1,363 @@
+//! The perch: a click-through layer-shell surface over the band above a terminal.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use ygg_core::config::Config;
+use ygg_core::geometry::Rect;
+use ygg_core::palette::{Palette, Rgb};
+use ygg_core::session::PerchView;
+
+/// Height of the branch strip at the bottom of the band, and the headroom above it.
+const BRANCH_H: i32 = 40;
+const BRANCH_TOP: i32 = 56;
+
+/// A position the surface can ease toward: margins and size, plus where the
+/// band starts inside the surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Geo {
+    rect: Rect,
+    band_y: i32,
+}
+
+/// Cubic ease-out, `t` clamped to 0..=1.
+pub fn ease_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn lerp(a: i32, b: i32, t: f64) -> i32 {
+    (a as f64 + (b - a) as f64 * t).round() as i32
+}
+
+fn lerp_geo(a: Geo, b: Geo, t: f64) -> Geo {
+    Geo {
+        rect: Rect {
+            x: lerp(a.rect.x, b.rect.x, t),
+            y: lerp(a.rect.y, b.rect.y, t),
+            w: lerp(a.rect.w, b.rect.w, t),
+            h: lerp(a.rect.h, b.rect.h, t),
+        },
+        band_y: lerp(a.band_y, b.band_y, t),
+    }
+}
+
+/// Where an ease of `ease_ms` from `from` to `to` stands after `elapsed`.
+/// `ease_ms == 0` snaps.
+fn eased(from: Geo, to: Geo, elapsed: Duration, ease_ms: u32) -> Geo {
+    if ease_ms == 0 {
+        return to;
+    }
+    let t = elapsed.as_secs_f64() * 1000.0 / ease_ms as f64;
+    if t >= 1.0 { to } else { lerp_geo(from, to, ease_out(t)) }
+}
+
+struct Anim {
+    from: Geo,
+    to: Geo,
+    start: Instant,
+}
+
+struct Inner {
+    shown: Option<Geo>,
+    anim: Option<Anim>,
+    ticking: bool,
+    ease_ms: u32,
+    monitor: Option<String>,
+    // drawing state
+    debug: bool,
+    lanes: Vec<(i32, i32)>,
+    palette: Palette,
+    view: Option<PerchView>,
+    focus: String,
+}
+
+#[derive(Clone)]
+pub struct Perch {
+    window: gtk::ApplicationWindow,
+    area: gtk::DrawingArea,
+    inner: Rc<RefCell<Inner>>,
+}
+
+fn rgb(cr: &gtk::cairo::Context, c: Rgb, a: f64) {
+    cr.set_source_rgba(c.0, c.1, c.2, a);
+}
+
+fn empty_input_region(w: &gtk::ApplicationWindow) {
+    if let Some(s) = w.surface() {
+        s.set_input_region(Some(&gtk::cairo::Region::create()));
+    }
+}
+
+impl Perch {
+    pub fn new(app: &gtk::Application) -> Perch {
+        let window = gtk::ApplicationWindow::new(app);
+        window.add_css_class("yggd-perch");
+        window.set_decorated(false);
+        window.set_focusable(false);
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace(Some("yggdrasil-perch"));
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
+        window.set_exclusive_zone(-1);
+        window.set_default_size(1, 1);
+
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string("window.yggd-perch { background: transparent; }");
+        if let Some(d) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
+
+        // Click-through: an empty input region, set on realize and again on
+        // map in case the toolkit replaces it while configuring the surface.
+        window.connect_realize(empty_input_region);
+        window.connect_map(empty_input_region);
+
+        let area = gtk::DrawingArea::new();
+        area.set_hexpand(true);
+        area.set_vexpand(true);
+        window.set_child(Some(&area));
+
+        let inner = Rc::new(RefCell::new(Inner {
+            shown: None,
+            anim: None,
+            ticking: false,
+            ease_ms: Config::default().ease_ms,
+            monitor: None,
+            debug: false,
+            lanes: Vec::new(),
+            palette: Palette::fallback_cybr(),
+            view: None,
+            focus: String::new(),
+        }));
+        let st = inner.clone();
+        area.set_draw_func(move |_, cr, w, h| draw(&st.borrow(), cr, w, h));
+        Perch { window, area, inner }
+    }
+
+    pub fn set_config(&self, cfg: &Config, debug: bool) {
+        let mut i = self.inner.borrow_mut();
+        i.ease_ms = cfg.ease_ms;
+        i.lanes = cfg.lanes.clone();
+        i.debug = debug;
+        drop(i);
+        self.area.queue_draw();
+    }
+
+    /// Address of the focused window, shown in the debug text.
+    pub fn set_focus_label(&self, label: &str) {
+        let mut i = self.inner.borrow_mut();
+        if i.focus != label {
+            i.focus = label.to_owned();
+            drop(i);
+            self.area.queue_draw();
+        }
+    }
+
+    /// Put the surface on the named output. Takes effect on the next map, so a
+    /// visible surface is remapped.
+    pub fn set_monitor(&self, name: &str) {
+        if self.inner.borrow().monitor.as_deref() == Some(name) {
+            return;
+        }
+        let Some(display) = gtk::gdk::Display::default() else { return };
+        let monitors = display.monitors();
+        let found = (0..monitors.n_items())
+            .filter_map(|n| monitors.item(n).and_downcast::<gtk::gdk::Monitor>())
+            .find(|m| m.connector().as_deref() == Some(name));
+        let Some(m) = found else { return };
+        self.inner.borrow_mut().monitor = Some(name.to_owned());
+        let visible = self.window.is_visible();
+        if visible {
+            self.window.set_visible(false);
+        }
+        self.window.set_monitor(Some(&m));
+        if visible {
+            self.window.set_visible(true);
+        }
+    }
+
+    /// Show the surface at `rect` (monitor-relative), easing from where it is
+    /// now, or hide it for `None`.
+    pub fn update(&self, rect: Option<Rect>, band_y: i32) {
+        let Some(rect) = rect else {
+            let mut i = self.inner.borrow_mut();
+            i.shown = None;
+            i.anim = None;
+            drop(i);
+            self.window.set_visible(false);
+            return;
+        };
+        let target = Geo { rect, band_y };
+        let (snap, changed) = {
+            let mut i = self.inner.borrow_mut();
+            match i.shown {
+                None => (true, true),
+                Some(cur) => {
+                    let goal = i.anim.as_ref().map(|a| a.to).unwrap_or(cur);
+                    if goal == target {
+                        (false, false)
+                    } else {
+                        i.anim = Some(Anim { from: cur, to: target, start: Instant::now() });
+                        (i.ease_ms == 0, true)
+                    }
+                }
+            }
+        };
+        if !changed {
+            return;
+        }
+        if snap {
+            let mut i = self.inner.borrow_mut();
+            i.anim = None;
+            i.shown = Some(target);
+            drop(i);
+            self.apply(target);
+            self.window.set_visible(true);
+        } else {
+            self.start_ticking();
+        }
+    }
+
+    fn apply(&self, g: Geo) {
+        self.window.set_margin(Edge::Left, g.rect.x);
+        self.window.set_margin(Edge::Top, g.rect.y);
+        self.window.set_default_size(g.rect.w.max(1), g.rect.h.max(1));
+        self.inner.borrow_mut().shown = Some(g);
+        self.area.queue_draw();
+        empty_input_region(&self.window);
+    }
+
+    fn start_ticking(&self) {
+        if std::mem::replace(&mut self.inner.borrow_mut().ticking, true) {
+            return;
+        }
+        let this = self.clone();
+        self.window.add_tick_callback(move |_, _| {
+            let step = {
+                let i = this.inner.borrow();
+                i.anim.as_ref().map(|a| (eased(a.from, a.to, a.start.elapsed(), i.ease_ms), a.to))
+            };
+            match step {
+                Some((g, to)) => {
+                    this.apply(g);
+                    if g == to {
+                        let mut i = this.inner.borrow_mut();
+                        i.anim = None;
+                        i.ticking = false;
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    gtk::glib::ControlFlow::Continue
+                }
+                None => {
+                    this.inner.borrow_mut().ticking = false;
+                    gtk::glib::ControlFlow::Break
+                }
+            }
+        });
+    }
+
+    pub fn set_view(&self, view: PerchView, palette: &Palette) {
+        let mut i = self.inner.borrow_mut();
+        let same = i.view.as_ref().is_some_and(|v| v.state == view.state && v.lead == view.lead);
+        let same = same && i.palette == *palette;
+        if same {
+            return;
+        }
+        i.view = Some(view);
+        i.palette = palette.clone();
+        drop(i);
+        self.area.queue_draw();
+    }
+}
+
+fn draw(i: &Inner, cr: &gtk::cairo::Context, w: i32, h: i32) {
+    let Some(g) = i.shown else { return };
+    let p = &i.palette;
+    let band_y = g.band_y.clamp(0, h);
+    // Stand-in for the branch: a plain filled strip along the bottom of the band.
+    let top = (band_y + BRANCH_TOP) as f64;
+    rgb(cr, p.branch_body, 1.0);
+    cr.rectangle(0.0, top, w as f64, BRANCH_H.min(h - band_y - BRANCH_TOP).max(0) as f64);
+    let _ = cr.fill();
+    if !i.debug {
+        return;
+    }
+    // Flight lanes over the headroom above the band (empty config = whole width).
+    rgb(cr, p.huginn_active, 0.18);
+    let lanes: Vec<(i32, i32)> = if i.lanes.is_empty() { vec![(0, w)] } else { i.lanes.clone() };
+    for (a, b) in lanes {
+        cr.rectangle(a as f64, 0.0, (b - a).max(0) as f64, band_y as f64);
+        let _ = cr.fill();
+    }
+    // Band outline, 1 px.
+    rgb(cr, p.vein_active, 1.0);
+    cr.set_line_width(1.0);
+    cr.rectangle(0.5, band_y as f64 + 0.5, (w - 1) as f64, (h - band_y - 1).max(0) as f64);
+    let _ = cr.stroke();
+    // Branch line.
+    cr.move_to(0.0, top + 0.5);
+    cr.line_to(w as f64, top + 0.5);
+    let _ = cr.stroke();
+    // State text.
+    let text = match &i.view {
+        Some(v) => format!("{:?}  lead={:?}  focus={}", v.state, v.lead, i.focus),
+        None => format!("(no view)  focus={}", i.focus),
+    };
+    cr.select_font_face("monospace", gtk::cairo::FontSlant::Normal, gtk::cairo::FontWeight::Bold);
+    cr.set_font_size(13.0);
+    rgb(cr, p.sweep, 1.0);
+    cr.move_to(8.0, (band_y + 18) as f64);
+    let _ = cr.show_text(&text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(x: i32, w: i32, band_y: i32) -> Geo {
+        Geo { rect: Rect { x, y: 0, w, h: 131 }, band_y }
+    }
+
+    #[test]
+    fn ease_out_endpoints_and_monotone() {
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(-3.0), 0.0);
+        assert_eq!(ease_out(9.0), 1.0);
+        let mut prev = 0.0;
+        for n in 1..=20 {
+            let v = ease_out(n as f64 / 20.0);
+            assert!(v > prev);
+            prev = v;
+        }
+        // ease-out is fast at the start
+        assert!(ease_out(0.5) > 0.5);
+    }
+
+    #[test]
+    fn eased_moves_toward_target() {
+        let a = g(0, 900, 35);
+        let b = g(1000, 800, 35);
+        let ms = |n| Duration::from_millis(n);
+        assert_eq!(eased(a, b, ms(0), 150), a);
+        let mid = eased(a, b, ms(75), 150);
+        assert!(mid.rect.x > 500 && mid.rect.x < 1000);
+        assert!(mid.rect.w < 900 && mid.rect.w > 800);
+        assert_eq!(eased(a, b, ms(150), 150), b);
+        assert_eq!(eased(a, b, ms(900), 150), b);
+    }
+
+    #[test]
+    fn zero_ease_snaps() {
+        let a = g(0, 900, 35);
+        let b = g(1000, 800, 40);
+        assert_eq!(eased(a, b, Duration::ZERO, 0), b);
+    }
+}

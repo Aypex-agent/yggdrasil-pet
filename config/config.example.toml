@@ -11,6 +11,10 @@ offset_y = 0
 fps_active = 60
 fps_idle = 30
 
+# Milliseconds the overlay takes to ease toward a window's new position
+# (0 = snap instantly).
+ease_ms = 150
+
 # Horizontal lanes the ravens may walk, as [start, end] pixel pairs along the
 # branch. Empty means use the whole width. To tune: run `yggd --debug` to draw
 # the lanes, edit them here, and restart.
