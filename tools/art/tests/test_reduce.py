@@ -48,3 +48,29 @@ def test_reduce_masks_from_reserved(tmp_path):
     assert tuple(sprite[22, 8]) == (3, 4, 8, 255)
     pal = pal_rgb()
     assert "eye" not in {pal[tuple(int(v) for v in p[:3])] for p in sprite[sprite[..., 3] == 255]}
+
+
+def dot_sheet(tmp_path, scale_in, dots):
+    a = np.zeros((64, 64, 4), dtype=np.uint8)
+    a[:] = (76, 80, 94, 255)  # plume_mid
+    for x, y, n, c in dots:
+        a[y:y + n, x:x + n] = (*c, 255)
+    d = tmp_path / "in"
+    d.mkdir()
+    Image.fromarray(a, "RGBA").save(d / "p.png")
+    out = tmp_path / "out"
+    reduce_dir(d, out, scale_in, PAL)
+    return np.array(Image.open(out / "p.png")), np.array(Image.open(out / "p_eye.png"))
+
+
+def test_reduce_small_misaligned_eye_survives(tmp_path):
+    # 5x5 eye at an odd offset, 1/8 scale: blends to a near-plume colour, still masked.
+    sprite, eye = dot_sheet(tmp_path, 0.125, [(9, 11, 5, (255, 0, 64))])
+    assert eye[1, 1, 3] == 255 and (eye[..., 3] == 255).sum() == 1
+    assert tuple(sprite[1, 1]) == (3, 4, 8, 255)
+
+
+def test_reduce_stray_pixel_is_not_a_mask(tmp_path):
+    sprite, eye = dot_sheet(tmp_path, 0.125, [(9, 11, 1, (255, 0, 64))])
+    assert (eye[..., 3] == 255).sum() == 0
+    assert tuple(sprite[1, 1]) == (76, 80, 94, 255)

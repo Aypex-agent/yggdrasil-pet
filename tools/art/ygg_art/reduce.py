@@ -9,20 +9,41 @@ from PIL import Image
 from .common import load_palette
 
 ALPHA_CUT = 128
+# Fraction of a downscaled pixel the reserved colour must cover to become a mask pixel.
+MASK_COVERAGE = 0.25
 
 
 def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image, Image.Image, Image.Image]:
-    w, h = img.size
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
     size = (max(1, round(w * scale)), max(1, round(h * scale)))
-    small = np.array(img.convert("RGBA").resize(size, Image.BOX))
+    small = np.array(rgba.resize(size, Image.BOX))
     opaque = small[..., 3] >= ALPHA_CUT
     colours = np.array([c for _, c in pal], dtype=np.int32)
-    d = ((small[..., None, :3].astype(np.int32) - colours[None, None]) ** 2).sum(axis=3)
-    idx = d.argmin(axis=2)
     names = [n for n, _ in pal]
-    eye = opaque & (idx == names.index("eye"))
-    accent = opaque & (idx == names.index("accent"))
-    idx = np.where(eye | accent, names.index("dark"), idx)
+
+    def nearest(px: np.ndarray) -> np.ndarray:
+        d = ((px[..., None, :3].astype(np.int32) - colours[None, None]) ** 2).sum(axis=3)
+        return d.argmin(axis=2)
+
+    # Reserved colours are found at source resolution, where a small dot is
+    # still pure; box-blending first would mix it into its surroundings.
+    src = np.array(rgba)
+    src_idx = nearest(src)
+    src_opaque = src[..., 3] >= ALPHA_CUT
+
+    def coverage(name: str) -> np.ndarray:
+        m = (src_opaque & (src_idx == names.index(name))).astype(np.float32)
+        return np.array(Image.fromarray(m, "F").resize(size, Image.BOX))
+
+    cov_eye, cov_accent = coverage("eye"), coverage("accent")
+    eye = opaque & (cov_eye >= MASK_COVERAGE) & (cov_eye >= cov_accent)
+    accent = opaque & (cov_accent >= MASK_COVERAGE) & (cov_accent > cov_eye)
+
+    idx = nearest(small)
+    # Blended pixels must not fall back to a reserved colour in the sprite.
+    reserved = np.isin(idx, [names.index("eye"), names.index("accent")])
+    idx = np.where(eye | accent | reserved, names.index("dark"), idx)
     out = np.zeros(small.shape, dtype=np.uint8)
     out[..., :3] = colours[idx]
     out[..., 3] = np.where(opaque, 255, 0)
