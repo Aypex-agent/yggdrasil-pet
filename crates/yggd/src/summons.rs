@@ -43,9 +43,13 @@ const ARC: [(f64, f64); 8] = [
     (240.0, 110.0), (275.0, 40.0), (295.0, -30.0), (305.0, -110.0),
 ];
 
-/// Where the raven's feet are `t` seconds into the flyby, unclipped: on a
-/// corner's own coordinates mapped to the screen.
-fn flyby_raw(t: f64, corner: Corner, mon_w: f64, mon_h: f64) -> (f64, f64) {
+/// Where the raven's feet are `t` seconds into the flyby, unclipped so the
+/// raven slides across the screen edge. `None` once the flyby has ended; before
+/// it starts, it waits at the first point.
+pub fn flyby_raw(t: f64, corner: Corner, mon_w: f64, mon_h: f64) -> Option<(f64, f64)> {
+    if t > FLY_SECS {
+        return None;
+    }
     let u = (t / FLY_SECS).clamp(0.0, 1.0) * (ARC.len() - 1) as f64;
     let i = (u.floor() as usize).min(ARC.len() - 2);
     let f = u - i as f64;
@@ -55,19 +59,7 @@ fn flyby_raw(t: f64, corner: Corner, mon_w: f64, mon_h: f64) -> (f64, f64) {
         Corner::BottomRight => mon_w - a,
         Corner::BottomLeft => a,
     };
-    (x, mon_h - b)
-}
-
-/// The flyby position `t` seconds after it starts; `None` before it starts,
-/// after it ends, and while the raven is off-screen. The overlay itself draws
-/// `flyby_raw`, so the raven slides in across the edge rather than popping.
-#[cfg(test)]
-fn flyby_point(t: f64, corner: Corner, mon_w: f64, mon_h: f64) -> Option<(f64, f64)> {
-    if !(0.0..=FLY_SECS).contains(&t) {
-        return None;
-    }
-    let (x, y) = flyby_raw(t, corner, mon_w, mon_h);
-    ((0.0..=mon_w).contains(&x) && (0.0..=mon_h).contains(&y)).then_some((x, y))
+    Some((x, mon_h - b))
 }
 
 /// The peek `t` seconds in: how far the raven has risen (0 hidden, 1 holding)
@@ -100,6 +92,36 @@ fn facing(corner: Corner) -> i8 {
     }
 }
 
+/// One raven to draw: mode, feet position, facing and head tilt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Frame {
+    mode: RavenMode,
+    x: f64,
+    y: f64,
+    face: i8,
+    tilt: f64,
+}
+
+/// Every raven to draw `t` seconds into a cue on a `w` x `h` monitor. The
+/// overlay draws exactly this.
+fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<Frame> {
+    let mut out = Vec::new();
+    if let Some((rise, tilt)) = peek_pose(t) {
+        let x = match corner {
+            Corner::BottomLeft => PEEK_INSET,
+            Corner::BottomRight => w - PEEK_INSET,
+        };
+        let y = h + HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise;
+        out.push(Frame { mode: RavenMode::Peek, x, y, face: facing(corner), tilt });
+    }
+    if kind == CueKind::Summons && t >= FLY_START {
+        if let Some((x, y)) = flyby_raw(t - FLY_START, corner, w, h) {
+            out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0 });
+        }
+    }
+    out
+}
+
 fn paint(cr: &gtk::cairo::Context, pal: &Palette, kind: CueKind, corner: Corner, t: f64, w: f64, h: f64) {
     cr.save().ok();
     cr.set_operator(gtk::cairo::Operator::Clear);
@@ -107,26 +129,14 @@ fn paint(cr: &gtk::cairo::Context, pal: &Palette, kind: CueKind, corner: Corner,
     cr.restore().ok();
 
     let mut raven = Raven::new(Actor::Huginn);
-    let mut put = |mode, x: f64, y: f64, face: i8, tilt: f64| {
-        raven.pose_for_cue(mode, 0.0, 0.0, face, t);
+    for f in summons_frame(t, corner, kind, w, h) {
+        raven.pose_for_cue(f.mode, 0.0, 0.0, f.face, t);
         cr.save().ok();
-        cr.translate(x, y);
-        cr.rotate(tilt * face as f64);
+        cr.translate(f.x, f.y);
+        cr.rotate(f.tilt * f.face as f64);
         cr.scale(SCALE, SCALE);
         raven.draw_at(cr, pal, 1.0);
         cr.restore().ok();
-    };
-    if let Some((rise, tilt)) = peek_pose(t) {
-        let x = match corner {
-            Corner::BottomLeft => PEEK_INSET,
-            Corner::BottomRight => w - PEEK_INSET,
-        };
-        let y = h + HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise;
-        put(RavenMode::Peek, x, y, facing(corner), tilt);
-    }
-    if kind == CueKind::Summons && (FLY_START..=FLY_END).contains(&t) {
-        let (x, y) = flyby_raw(t - FLY_START, corner, w, h);
-        put(RavenMode::Flyby, x, y, facing(corner), 0.0);
     }
 }
 
@@ -180,17 +190,25 @@ mod tests {
     const W: f64 = 1920.0;
     const H: f64 = 1080.0;
 
+    /// Flyby ravens the overlay draws at `t` seconds into a summons.
+    fn drawn_flyby(t: f64, corner: Corner) -> Option<Frame> {
+        summons_frame(t, corner, CueKind::Summons, W, H).into_iter().find(|f| f.mode == RavenMode::Flyby)
+    }
+
     #[test]
     fn flyby_path_stays_in_corner_region() {
         for corner in [Corner::BottomLeft, Corner::BottomRight] {
             let mut seen = 0;
             for i in 0..50 {
-                let t = FLY_SECS * i as f64 / 49.0;
-                let Some((x, y)) = flyby_point(t, corner, W, H) else { continue };
+                let t = FLY_START + FLY_SECS * i as f64 / 49.0;
+                let Some(f) = drawn_flyby(t, corner) else { continue };
+                if !(0.0..=W).contains(&f.x) || !(0.0..=H).contains(&f.y) {
+                    continue;
+                }
                 seen += 1;
-                let side = if corner == Corner::BottomLeft { x } else { W - x };
+                let side = if corner == Corner::BottomLeft { f.x } else { W - f.x };
                 assert!(side <= 360.0, "{corner:?} t={t}: {side} px from the side edge");
-                assert!(H - y <= 360.0, "{corner:?} t={t}: {} px from the bottom edge", H - y);
+                assert!(H - f.y <= 360.0, "{corner:?} t={t}: {} px from the bottom edge", H - f.y);
             }
             assert!(seen >= 20, "{corner:?}: only {seen} of 50 samples on screen");
         }
@@ -198,16 +216,24 @@ mod tests {
 
     #[test]
     fn flyby_enters_at_the_side_and_leaves_below() {
-        for (corner, side) in [(Corner::BottomLeft, 0.0), (Corner::BottomRight, W)] {
-            let (x0, y0) = flyby_raw(0.0, corner, W, H);
-            assert!((x0 - side).abs() > 0.0 && (x0 < 0.0 || x0 > W), "starts off the side edge");
+        for corner in [Corner::BottomLeft, Corner::BottomRight] {
+            let (x0, y0) = flyby_raw(0.0, corner, W, H).unwrap();
+            assert!(x0 < 0.0 || x0 > W, "starts off the side edge");
             assert!(y0 < H);
-            let (_, y1) = flyby_raw(FLY_SECS, corner, W, H);
+            let (_, y1) = flyby_raw(FLY_SECS, corner, W, H).unwrap();
             assert!(y1 > H, "ends below the bottom edge");
-            assert_eq!(flyby_point(FLY_SECS, corner, W, H), None);
-            assert_eq!(flyby_point(-0.1, corner, W, H), None);
-            assert_eq!(flyby_point(FLY_SECS + 0.1, corner, W, H), None);
+            assert_eq!(flyby_raw(FLY_SECS + 0.1, corner, W, H), None);
+            assert!(drawn_flyby(FLY_END + 0.1, corner).is_none());
         }
+    }
+
+    #[test]
+    fn frames_follow_the_cue_kind() {
+        let c = Corner::BottomRight;
+        assert_eq!(summons_frame(1.0, c, CueKind::Peek, W, H).len(), 1);
+        assert!(summons_frame(2.3, c, CueKind::Summons, W, H).is_empty(), "pause between peek and flyby");
+        assert!(summons_frame(3.0, c, CueKind::Peek, W, H).is_empty(), "a peek has no flyby");
+        assert_eq!(summons_frame(3.0, c, CueKind::Summons, W, H).len(), 1);
     }
 
     #[test]
