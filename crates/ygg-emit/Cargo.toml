@@ -1,0 +1,11 @@
+[package]
+name = "ygg-emit"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ygg-core = { path = "../ygg-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
