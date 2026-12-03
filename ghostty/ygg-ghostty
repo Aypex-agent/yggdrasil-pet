@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# yggdrasil-pet Ghostty wrapper: adds top padding for Omarchy agent terminals only.
+# YGG_PAD overrides the pad file ($XDG_CONFIG_HOME/yggdrasil-pet/pad), default 96.
+bin="${YGG_GHOSTTY_BIN:-/usr/bin/ghostty}"
+agent=0
+for a in "$@"; do
+    [ "$a" = "--class=org.omarchy.agent" ] && agent=1
+done
+if [ "$agent" = 1 ]; then
+    padfile="${XDG_CONFIG_HOME:-$HOME/.config}/yggdrasil-pet/pad"
+    if [ -z "${YGG_PAD:-}" ] && [ -r "$padfile" ]; then read -r YGG_PAD < "$padfile" || :; fi
+    case "${YGG_PAD:-}" in ''|*[!0-9]*) YGG_PAD=96 ;; esac
+    pad="--window-padding-y=$YGG_PAD,14"
+    out=(); done_=0
+    for a in "$@"; do
+        if [ "$done_" = 0 ] && [ "$a" = "-e" ]; then out+=("$pad"); done_=1; fi
+        out+=("$a")
+    done
+    [ "$done_" = 1 ] || out+=("$pad")
+    exec "$bin" "${out[@]}"
+fi
+exec "$bin" "$@"

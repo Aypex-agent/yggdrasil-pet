@@ -257,3 +257,16 @@ The user was shown an idle Huginn eye of `#31030E`. That colour is not in colors
 - Multi-monitor: in principle the code follows the focused window to any monitor. Only one monitor exists to test on.
 - Whether unfocused Ghostty windows should show a dim, empty branch in their padding band. Not in v1.
 - Packaging: a local git repo now. Push to a private `Aypex-agent` repo only when the user asks.
+
+
+## Amendment 2026-12-03 (user decisions after the first build)
+
+- **Agent terminals only.** The perch targets only class `org.omarchy.agent`: the windows Omarchy's agent launcher opens, which the user's bar button uses for every Claude Code session. Plain Ghostty windows (`com.mitchellh.ghostty`) are left completely alone. The quake drop-down terminal is also out of scope; it is a separate, known-odd case the user will look at later.
+- **Padding on agent windows only.**
+  - The global Ghostty config is no longer edited.
+  - Instead, `install.sh` adds a user-level desktop entry `~/.local/share/applications/com.mitchellh.ghostty.desktop`. It overrides the system one, which is how `xdg-terminal-exec` launches Ghostty, and its `Exec` points to a wrapper `~/.local/bin/ygg-ghostty`.
+  - When the arguments include `--class=org.omarchy.agent`, the wrapper adds `--window-padding-y=<pad>,14` before `-e`. Otherwise it runs `/usr/bin/ghostty` unchanged.
+  - `uninstall.sh` removes both files.
+  - Risk: if Omarchy changes how agent terminals are launched, the padding silently disappears and the band would cover terminal text. `yggd --debug` shows this, and the README notes it.
+- **Band split.** `pad` stays 96. The branch is the bottom half (48 px) and the open headroom is the top half. The split follows `pad`.
+- **Branch art.** It is asymmetric and organic: a gnarled, ancient limb, thick at the right and tapering quickly, and it need not be uniform along its length. See `2026-12-03-raven-art-paper-doll-design.md`.

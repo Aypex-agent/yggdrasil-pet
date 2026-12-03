@@ -1,0 +1,13 @@
+[package]
+name = "yggd"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ygg-core = { path = "../ygg-core" }
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.9"
+async-channel = "2"
+
+[dev-dependencies]
+tempfile.workspace = true

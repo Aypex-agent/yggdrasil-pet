@@ -1,0 +1,188 @@
+//! Procedural actors: the branch and the two ravens.
+
+pub mod branch;
+pub mod raven;
+pub mod shapes;
+
+use gtk4::cairo::Context;
+use ygg_core::geometry::Rect;
+use ygg_core::palette::Palette;
+use ygg_core::protocol::Actor;
+use ygg_core::session::PerchView;
+
+use branch::Branch;
+use raven::Raven;
+
+/// What an actor sees each frame. `band` is in surface coordinates; actors
+/// draw in band coordinates (origin at the band's top-left).
+#[derive(Clone)]
+pub struct SceneState {
+    pub view: PerchView,
+    pub band: Rect,
+    pub lanes: Vec<(i32, i32)>,
+    /// Seconds since the renderer last saw the state or lead change.
+    pub t: f64,
+    pub focused_on_attention: bool,
+}
+
+/// One drawable, animated thing. Final art can replace the procedural actors
+/// by implementing this.
+pub trait SceneActor {
+    fn update(&mut self, dt: f64, scene: &SceneState);
+    fn draw(&self, cr: &Context, pal: &Palette);
+    fn is_animating(&self) -> bool;
+    /// Seconds until the drawn pose next changes if the view stays the same,
+    /// or `None` while something moves and needs every frame. The default
+    /// never sleeps.
+    fn next_change(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// Flight lanes are monitor x-ranges; the actors work in surface coordinates,
+/// and the surface sits at monitor-relative `surface_x`.
+pub fn lanes_to_surface(lanes: &[(i32, i32)], surface_x: i32) -> Vec<(i32, i32)> {
+    lanes.iter().map(|&(a, b)| (a - surface_x, b - surface_x)).collect()
+}
+
+pub struct Scene {
+    branch: Branch,
+    ravens: [Raven; 2],
+}
+
+impl Scene {
+    pub fn new() -> Scene {
+        Scene { branch: Branch::new(), ravens: [Raven::new(Actor::Huginn), Raven::new(Actor::Muninn)] }
+    }
+
+    pub fn update(&mut self, dt: f64, s: &SceneState) {
+        self.branch.update(dt, s);
+        for r in &mut self.ravens {
+            r.update(dt, s);
+        }
+    }
+
+    /// Draw into band coordinates: the caller has translated to the band origin.
+    pub fn draw(&self, cr: &Context, pal: &Palette) {
+        self.branch.draw(cr, pal);
+        for r in &self.ravens {
+            r.draw(cr, pal);
+        }
+    }
+
+    /// Quantized snapshot of everything drawn. Equal keys mean the next frame
+    /// would look the same, so the repaint can be skipped.
+    pub fn pose_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.branch.pose_key().hash(&mut h);
+        for r in &self.ravens {
+            r.pose_key().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.branch.is_animating() || self.ravens.iter().any(|r| r.is_animating())
+    }
+
+    /// Seconds until the next pose change if nothing moves, else `None`:
+    /// the renderer can sleep that long instead of ticking every frame.
+    pub fn next_change(&self) -> Option<f64> {
+        let mut next = self.branch.next_change()?;
+        for r in &self.ravens {
+            next = next.min(r.next_change()?);
+        }
+        Some(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use ygg_core::protocol::EventKind;
+
+    pub(crate) fn state(kind: EventKind, t: f64) -> SceneState {
+        SceneState {
+            view: PerchView { state: kind, lead: None, since: Instant::now() },
+            band: Rect { x: 0, y: 35, w: 900, h: 96 },
+            lanes: Vec::new(),
+            t,
+            focused_on_attention: false,
+        }
+    }
+
+    const FRAME: f64 = 1.0 / 30.0;
+
+    #[test]
+    fn scene_sleeps_only_when_nothing_moves() {
+        let mut s = Scene::new();
+        for n in 0..90 {
+            s.update(FRAME, &state(EventKind::Idle, n as f64 * FRAME));
+        }
+        // Settled Idle may sleep; the first quirk is at least 6 s away.
+        assert!(!s.is_animating());
+        assert!(s.next_change().is_some_and(|d| d > 0.0));
+        for k in [EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec] {
+            let mut s = Scene::new();
+            for n in 0..30 {
+                s.update(FRAME, &state(k, n as f64 * FRAME));
+                assert_eq!(s.next_change(), None, "{k:?} frame {n}");
+            }
+        }
+    }
+
+    /// Run `secs` of `kind`, either ticking every frame or sleeping whenever
+    /// the scene allows it. Returns, for every component of every actor's pose
+    /// key (branch, then each raven), each distinct value and when it appeared.
+    fn timeline(kind: EventKind, secs: f64, sleep: bool) -> Vec<Vec<(f64, i32)>> {
+        let mut s = Scene::new();
+        let mut t = 0.0;
+        let mut out: Vec<Vec<(f64, i32)>> = Vec::new();
+        s.update(0.0, &state(kind, t));
+        loop {
+            let keys: Vec<i32> =
+                s.branch.pose_key().into_iter().chain(s.ravens.iter().flat_map(|r| r.pose_key())).collect();
+            out.resize(keys.len(), Vec::new());
+            for (o, k) in out.iter_mut().zip(keys) {
+                if o.last().is_none_or(|l| l.1 != k) {
+                    o.push((t, k));
+                }
+            }
+            if t >= secs {
+                return out;
+            }
+            let dt = match s.next_change() {
+                Some(d) if sleep => d + 0.001,
+                _ => FRAME,
+            };
+            t += dt;
+            s.update(dt, &state(kind, t));
+        }
+    }
+
+    #[test]
+    fn sleeping_keeps_the_same_timeline() {
+        // Idle has breathing and quirks; Attention (unfocused) only breathing.
+        for kind in [EventKind::Idle, EventKind::Attention] {
+            let tick = timeline(kind, 40.0, false);
+            let slept = timeline(kind, 40.0, true);
+            let changes: usize = tick.iter().map(Vec::len).sum();
+            assert!(changes > 60, "{kind:?}: only {changes} changes");
+            for (n, (a, b)) in tick.iter().zip(&slept).enumerate() {
+                // Leave out the last second: one run may stop just past a change.
+                let a: Vec<_> = a.iter().filter(|e| e.0 < 39.0).collect();
+                let b: Vec<_> = b.iter().filter(|e| e.0 < 39.0).collect();
+                assert_eq!(a.len(), b.len(), "{kind:?} key {n}: number of changes");
+                for (&&(ta, ka), &&(tb, kb)) in a.iter().zip(&b) {
+                    assert_eq!(ka, kb, "{kind:?} key {n} at {ta:.3}/{tb:.3}");
+                    // Ticking sees a change up to a frame late, and each quirk's
+                    // countdown restarts from that late frame, so quirks drift
+                    // a little; sleeping wakes on the change itself.
+                    assert!((ta - tb).abs() <= 2.0 * FRAME, "{kind:?} key {n}: {ta:.3} vs {tb:.3}");
+                }
+            }
+        }
+    }
+}

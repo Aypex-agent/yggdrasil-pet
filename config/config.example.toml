@@ -1,0 +1,30 @@
+# yggdrasil-pet configuration. Every key is optional; values shown are defaults.
+
+# Height of the overlay band, in pixels. The band sits inside the top padding
+# of Omarchy's agent terminals (class org.omarchy.agent; plain Ghostty
+# windows are left alone), so this must match that top padding. The branch is
+# the bottom half of the band; the top half is headroom for the ravens.
+pad = 96
+
+# Vertical nudge of the band, in pixels (negative moves it up).
+offset_y = 0
+
+# Frame rates: while an agent is active, and while idle. Hidden uses 0.
+fps_active = 60
+fps_idle = 30
+
+# Milliseconds the overlay takes to ease toward a window's new position
+# (0 = snap instantly). The default matches Hyprland's window animation.
+ease_ms = 380
+
+# Seconds without an event before a thinking or memory-reading agent, or one
+# running a tool, is shown as idle (an interrupted agent sends no stop event).
+stale_thinking_s = 180
+stale_tool_s = 600
+
+# Flight lanes: [start, end] x-ranges, in monitor pixels, of the gaps in the
+# bar that the ravens may fly UP through. Empty means no flight into the bar;
+# the ravens then fly only inside the headroom. Give the true gap edges: a
+# raven rises only where its whole wingspan fits. To tune: run `yggd --debug` to
+# draw the lanes, edit them here, and restart.
+lanes = []
