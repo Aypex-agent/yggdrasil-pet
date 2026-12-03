@@ -1,6 +1,6 @@
 # Raven art (paper-doll): design addendum
 
-Date: 2026-12-03. Status: draft for the user's approval. It extends `2026-12-02-yggdrasil-pet-design.md`, whose non-goal "final pixel art" this design now takes on.
+Date: 2026-12-03. Status: APPROVED by the user on 2026-12-03. It extends `2026-12-02-yggdrasil-pet-design.md`, whose non-goal "final pixel art" this design now takes on.
 
 ## Intent
 

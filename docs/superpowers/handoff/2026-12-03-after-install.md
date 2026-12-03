@@ -29,6 +29,6 @@ Not testable here: suspend, DPMS and hotplug. The user's screen never sleeps; re
 ## Next work after the checks
 - **Fix findings** from the checks. Deferred minors are in the ledger; the triage marks which matter.
 - **Finish the branch:** use superpowers:finishing-a-development-branch, merge to main, then delete the SDD workspace after collecting its rulings.
-- **Raven art:** `docs/superpowers/specs/2026-12-03-raven-art-paper-doll-design.md`, awaiting the user's approval. It's linked at `~/Work/Output/to-review/yggdrasil-pet/raven-art-design.md`.
+- **Raven art: APPROVED by the user on 2026-12-03.** The design is `docs/superpowers/specs/2026-12-03-raven-art-paper-doll-design.md`. Next step: write its implementation plan with superpowers:writing-plans, then build it subagent-driven (the user's default; at most 4 concurrent subagents, and watch temperatures). The ComfyUI generation needs the GPU, so do it in a live session with the user, who reviews the hero contact sheet and the parts animating live.
   - The Comfy Org `comfy-local` plugin is installed, with comfy-cli 1.29 as a uv tool. Its MCP loads in new sessions.
   - User feedback: the placeholders look like pigeons, so they need corvid features. The branch should be organic and gnarled, thick at the right.
