@@ -6,15 +6,18 @@ use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
+use gtk::TickCallbackId;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use ygg_core::config::Config;
 use ygg_core::geometry::Rect;
 use ygg_core::palette::{Palette, Rgb};
+use ygg_core::protocol::{Actor, EventKind};
 use ygg_core::session::PerchView;
 
+use crate::draw::{Scene, SceneState};
+
 /// Height of the branch strip at the bottom of the band, and the headroom above it.
-const BRANCH_H: i32 = 40;
-const BRANCH_TOP: i32 = 56;
+const BAND_H: i32 = 96;
 
 /// A position the surface can ease toward: margins and size, plus where the
 /// band starts inside the surface.
@@ -74,6 +77,19 @@ struct Inner {
     palette: Palette,
     view: Option<PerchView>,
     focus: String,
+    // animation
+    scene: Scene,
+    fps_active: u32,
+    fps_idle: u32,
+    /// The renderer's own clock: when the state or lead last changed.
+    changed_at: Instant,
+    anim_tick: Option<TickCallbackId>,
+    last_frame: Option<i64>,
+}
+
+/// A hand-over of attention counts as a change; the same state is not.
+fn same_beat(v: &PerchView, state: EventKind, lead: Option<Actor>) -> bool {
+    v.state == state && v.lead == lead
 }
 
 #[derive(Clone)]
@@ -135,6 +151,12 @@ impl Perch {
             palette: Palette::fallback_cybr(),
             view: None,
             focus: String::new(),
+            scene: Scene::new(),
+            fps_active: Config::default().fps_active,
+            fps_idle: Config::default().fps_idle,
+            changed_at: Instant::now(),
+            anim_tick: None,
+            last_frame: None,
         }));
         let st = inner.clone();
         area.set_draw_func(move |_, cr, w, h| draw(&st.borrow(), cr, w, h));
@@ -145,6 +167,8 @@ impl Perch {
         let mut i = self.inner.borrow_mut();
         i.ease_ms = cfg.ease_ms;
         i.lanes = cfg.lanes.clone();
+        i.fps_active = cfg.fps_active;
+        i.fps_idle = cfg.fps_idle;
         i.debug = debug;
         drop(i);
         self.area.queue_draw();
@@ -190,7 +214,12 @@ impl Perch {
             let mut i = self.inner.borrow_mut();
             i.shown = None;
             i.anim = None;
+            i.last_frame = None;
+            let id = i.anim_tick.take();
             drop(i);
+            if let Some(id) = id {
+                id.remove();
+            }
             self.window.set_visible(false);
             return;
         };
@@ -211,6 +240,7 @@ impl Perch {
             }
         };
         if !changed {
+            self.ensure_anim();
             return;
         }
         if snap {
@@ -223,6 +253,46 @@ impl Perch {
         } else {
             self.start_ticking();
         }
+        self.ensure_anim();
+    }
+
+    /// Run the animation tick while the perch is visible. Idle frames are
+    /// thinned to `fps_idle` by skipping.
+    fn ensure_anim(&self) {
+        if self.inner.borrow().anim_tick.is_some() {
+            return;
+        }
+        let this = self.clone();
+        let id = self.window.add_tick_callback(move |_, clock| {
+            let now = clock.frame_time();
+            let mut i = this.inner.borrow_mut();
+            let (Some(g), Some(view)) = (i.shown, i.view.clone()) else {
+                i.last_frame = None;
+                return gtk::glib::ControlFlow::Continue;
+            };
+            let calm = view.state == EventKind::Idle && !i.scene.is_animating();
+            let fps = if calm { i.fps_idle } else { i.fps_active }.max(1);
+            // Half a frame of slack so vsync jitter does not skip a due frame.
+            let min_us = (1_000_000 / fps as i64) - 4_000;
+            let dt = match i.last_frame {
+                Some(last) if now - last < min_us => return gtk::glib::ControlFlow::Continue,
+                Some(last) => ((now - last) as f64 / 1e6).min(0.1),
+                None => 0.0,
+            };
+            i.last_frame = Some(now);
+            let state = SceneState {
+                focused_on_attention: view.state == EventKind::Attention,
+                t: i.changed_at.elapsed().as_secs_f64(),
+                band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: BAND_H },
+                lanes: i.lanes.clone(),
+                view,
+            };
+            i.scene.update(dt, &state);
+            drop(i);
+            this.area.queue_draw();
+            gtk::glib::ControlFlow::Continue
+        });
+        self.inner.borrow_mut().anim_tick = Some(id);
     }
 
     fn apply(&self, g: Geo) {
@@ -265,15 +335,18 @@ impl Perch {
 
     pub fn set_view(&self, view: PerchView, palette: &Palette) {
         let mut i = self.inner.borrow_mut();
-        let same = i.view.as_ref().is_some_and(|v| v.state == view.state && v.lead == view.lead);
-        let same = same && i.palette == *palette;
-        if same {
-            return;
+        let beat_changed = !i.view.as_ref().is_some_and(|v| same_beat(v, view.state, view.lead));
+        let redraw = beat_changed || i.palette != *palette;
+        if beat_changed {
+            i.changed_at = Instant::now();
         }
+        // Always keep the newest view; only a real change repaints.
         i.view = Some(view);
         i.palette = palette.clone();
         drop(i);
-        self.area.queue_draw();
+        if redraw {
+            self.area.queue_draw();
+        }
     }
 }
 
@@ -281,11 +354,11 @@ fn draw(i: &Inner, cr: &gtk::cairo::Context, w: i32, h: i32) {
     let Some(g) = i.shown else { return };
     let p = &i.palette;
     let band_y = g.band_y.clamp(0, h);
-    // Stand-in for the branch: a plain filled strip along the bottom of the band.
-    let top = (band_y + BRANCH_TOP) as f64;
-    rgb(cr, p.branch_body, 1.0);
-    cr.rectangle(0.0, top, w as f64, BRANCH_H.min(h - band_y - BRANCH_TOP).max(0) as f64);
-    let _ = cr.fill();
+    cr.save().ok();
+    cr.translate(0.0, band_y as f64);
+    i.scene.draw(cr, p);
+    cr.restore().ok();
+    let top = (band_y + 56) as f64;
     if !i.debug {
         return;
     }

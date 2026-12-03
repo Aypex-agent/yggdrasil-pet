@@ -1,6 +1,7 @@
 //! yggd: draws a perch band above the focused Ghostty window and listens for
 //! agent events.
 
+mod draw;
 mod ipc;
 mod perch;
 mod theme;
@@ -17,8 +18,9 @@ use ygg_core::config::Config;
 use ygg_core::geometry::{band_origin, perch_rect, perch_visible};
 use ygg_core::hypr::{Client, HyprEvent, is_target};
 use ygg_core::palette::Palette;
-use ygg_core::protocol::Event;
-use ygg_core::session::{SessionStore, WindowRef};
+use ygg_core::protocol::{Actor, Event, EventKind};
+use ygg_core::geometry::Rect;
+use ygg_core::session::{PerchView, SessionStore, WindowRef};
 
 use perch::Perch;
 use tracker::{TrackerState, TrackerUpdate};
@@ -29,6 +31,39 @@ struct App {
     palette: Palette,
     tracker: TrackerState,
     perch: Perch,
+    /// `--demo`: when it started. Cycles every state with a fake session.
+    demo: Option<Instant>,
+}
+
+const DEMO_SECS: u64 = 4;
+const DEMO_STATES: [EventKind; 7] = [
+    EventKind::Idle,
+    EventKind::Thinking,
+    EventKind::MemoryRead,
+    EventKind::ToolExec,
+    EventKind::Complete,
+    EventKind::Error,
+    EventKind::Attention,
+];
+/// Fixed demo placement: 900 px wide, centred, band top at y = 40.
+const DEMO_W: i32 = 900;
+const DEMO_BAND_Y: i32 = 40;
+
+/// The state the demo shows `elapsed` into the run.
+fn demo_view(elapsed: Duration, now: Instant) -> PerchView {
+    let n = (elapsed.as_secs() / DEMO_SECS) as usize % DEMO_STATES.len();
+    let state = DEMO_STATES[n];
+    let lead = match state {
+        EventKind::Thinking => Some(Actor::Huginn),
+        EventKind::MemoryRead => Some(Actor::Muninn),
+        _ => None,
+    };
+    PerchView { state, lead, since: now }
+}
+
+/// Surface rect (monitor-relative) and band origin for the demo perch.
+fn demo_geometry(monitor_w: i32, pad: i32) -> (Rect, i32) {
+    (Rect { x: (monitor_w - DEMO_W) / 2, y: 0, w: DEMO_W, h: DEMO_BAND_Y + pad }, DEMO_BAND_Y)
 }
 
 /// Convert a Hyprland client into what the session store binds against.
@@ -79,10 +114,25 @@ impl App {
                 let r = perch_rect(c, m, self.config.pad, self.config.offset_y);
                 self.perch.update(Some(r), band_origin(c, m, self.config.offset_y));
             }
+            _ if self.demo.is_some() => {
+                let mon = self.tracker.monitors.iter().find(|m| m.focused).or(self.tracker.monitors.first());
+                match mon {
+                    Some(m) => {
+                        self.perch.set_monitor(&m.name);
+                        let (r, y) = demo_geometry((m.width as f64 / m.scale.max(0.1)).round() as i32, self.config.pad);
+                        self.perch.update(Some(r), y);
+                    }
+                    None => self.perch.update(None, 0),
+                }
+            }
             _ => self.perch.update(None, 0),
         }
         self.perch.set_focus_label(self.focused_address().unwrap_or("none"));
-        let view = self.store.perch_view(self.focused_address(), Instant::now());
+        let now = Instant::now();
+        let view = match self.demo {
+            Some(t0) => demo_view(now - t0, now),
+            None => self.store.perch_view(self.focused_address(), now),
+        };
         self.perch.set_view(view, &self.palette);
     }
 
@@ -119,6 +169,7 @@ fn main() -> glib::ExitCode {
     // SAFETY: single-threaded here; nothing else has started.
     unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
     let debug = std::env::args().any(|a| a == "--debug");
+    let demo = std::env::args().any(|a| a == "--demo");
 
     let Some(sock) = ipc::socket_path() else {
         eprintln!("yggd: XDG_RUNTIME_DIR is not set");
@@ -147,6 +198,7 @@ fn main() -> glib::ExitCode {
             palette: theme::load(),
             tracker: TrackerState::default(),
             perch,
+            demo: demo.then(Instant::now),
         }));
 
         let st = state.clone();
@@ -187,6 +239,26 @@ fn main() -> glib::ExitCode {
 mod tests {
     use super::*;
     use ygg_core::hypr::Workspace;
+
+    #[test]
+    fn demo_cycles_every_state_four_seconds_each() {
+        let now = Instant::now();
+        let at = |s| demo_view(Duration::from_secs(s), now);
+        assert_eq!(at(0).state, EventKind::Idle);
+        assert_eq!(at(3).state, EventKind::Idle);
+        assert_eq!(at(4).state, EventKind::Thinking);
+        assert_eq!(at(4).lead, Some(Actor::Huginn));
+        assert_eq!(at(8).lead, Some(Actor::Muninn));
+        assert_eq!(at(24).state, EventKind::Attention);
+        assert_eq!(at(28).state, EventKind::Idle);
+    }
+
+    #[test]
+    fn demo_rect_is_centred_with_band_at_forty() {
+        let (r, y) = demo_geometry(1920, 96);
+        assert_eq!(r, Rect { x: 510, y: 0, w: 900, h: 136 });
+        assert_eq!(y, 40);
+    }
 
     #[test]
     fn client_converts_to_window_ref() {
