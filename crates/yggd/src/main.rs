@@ -4,6 +4,7 @@
 mod draw;
 mod ipc;
 mod perch;
+mod summons;
 mod theme;
 mod tracker;
 
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk::{gio, glib, prelude::*};
 use ygg_core::config::Config;
-use ygg_core::geometry::{band_origin, perch_rect, perch_visible};
+use ygg_core::geometry::{band_origin, perch_rect, perch_visible, summons_corner};
 use ygg_core::hypr::{Client, HyprEvent, is_target};
 use ygg_core::palette::Palette;
 use ygg_core::protocol::{Actor, Event, EventKind};
@@ -31,10 +32,15 @@ struct App {
     palette: Palette,
     tracker: TrackerState,
     perch: Perch,
+    app: gtk::Application,
+    /// When the cue schedule was last polled.
+    last_cue_poll: Instant,
     /// `--demo`: when it started. Cycles every state with a fake session.
     demo: Option<Instant>,
 }
 
+/// How often the cue schedule is polled between tracker updates.
+const CUE_POLL: Duration = Duration::from_secs(1);
 const DEMO_SECS: u64 = 4;
 const DEMO_STATES: [EventKind; 7] = [
     EventKind::Idle,
@@ -144,6 +150,7 @@ impl App {
             TrackerUpdate::Event(HyprEvent::CloseWindow(addr)) => self.store.window_closed(&addr),
             TrackerUpdate::Event(_) => return,
         }
+        self.poll_cues();
         self.refresh();
     }
 
@@ -153,12 +160,24 @@ impl App {
         self.refresh();
     }
 
-    fn on_tick(&mut self) {
+    /// Play whatever cues are due, on the focused monitor.
+    fn poll_cues(&mut self) {
         let now = Instant::now();
-        let ws = self.tracker.active.as_ref().map(|c| c.workspace.id).unwrap_or(0);
+        self.last_cue_poll = now;
+        let mon = self.tracker.monitors.iter().find(|m| m.focused);
+        let ws = mon.map(|m| m.active_workspace.id).unwrap_or(0);
         let focused = self.focused_address().map(str::to_owned);
         for cue in self.store.due_cues(focused.as_deref(), ws, now) {
-            eprintln!("yggd: cue {cue:?}");
+            match mon {
+                Some(m) => summons::play(&self.app, m, summons_corner(cue.workspace, ws), cue.kind, &self.palette),
+                None => eprintln!("yggd: cue {cue:?} dropped: no focused monitor"),
+            }
+        }
+    }
+
+    fn on_tick(&mut self) {
+        if self.last_cue_poll.elapsed() >= CUE_POLL {
+            self.poll_cues();
         }
         self.refresh();
     }
@@ -198,6 +217,8 @@ fn main() -> glib::ExitCode {
             palette: theme::load(),
             tracker: TrackerState::default(),
             perch,
+            app: app.clone(),
+            last_cue_poll: Instant::now(),
             demo: demo.then(Instant::now),
         }));
 

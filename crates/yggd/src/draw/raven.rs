@@ -10,8 +10,7 @@ use super::branch::{self, pulse_x};
 use super::shapes::{chamfer_poly, set_rgb};
 use super::{SceneActor, SceneState};
 
-/// `Peek` and `Flyby` are driven by the summons (Task 8), not by the perch.
-#[allow(dead_code)]
+/// `Peek` and `Flyby` are driven by the summons, not by the perch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RavenMode {
     Perch,
@@ -128,6 +127,17 @@ impl Raven {
     /// never may: it flies only inside the headroom.
     pub fn may_enter_bar(x: f64, lanes: &[(i32, i32)]) -> bool {
         lanes.iter().any(|&(a, b)| x >= a as f64 && x <= b as f64)
+    }
+
+    /// Pose for a summons: a fixed place, facing and mode at full glow, with
+    /// `clock` driving the wing flap. Draw with `draw_at`.
+    pub fn pose_for_cue(&mut self, mode: RavenMode, x: f64, y: f64, facing: i8, clock: f64) {
+        self.mode = mode;
+        self.x = x;
+        self.y = y;
+        self.facing = facing;
+        self.clock = clock;
+        self.glow = 1.0;
     }
 
     /// Ask for a mode. It takes effect at the next beat boundary (at most

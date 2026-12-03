@@ -104,37 +104,52 @@ fn rgb(cr: &gtk::cairo::Context, c: Rgb, a: f64) {
     cr.set_source_rgba(c.0, c.1, c.2, a);
 }
 
-fn empty_input_region(w: &gtk::ApplicationWindow) {
+pub(crate) fn empty_input_region(w: &gtk::ApplicationWindow) {
     if let Some(s) = w.surface() {
         s.set_input_region(Some(&gtk::cairo::Region::create()));
     }
 }
 
+/// The GDK monitor whose connector is `name` (Hyprland's monitor name).
+pub(crate) fn gdk_monitor(name: &str) -> Option<gtk::gdk::Monitor> {
+    let monitors = gtk::gdk::Display::default()?.monitors();
+    (0..monitors.n_items())
+        .filter_map(|n| monitors.item(n).and_downcast::<gtk::gdk::Monitor>())
+        .find(|m| m.connector().as_deref() == Some(name))
+}
+
+/// A click-through, transparent, keyboard-less overlay layer surface that
+/// reserves no space. The caller sets anchors, size and monitor.
+pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class: &str) -> gtk::ApplicationWindow {
+    let window = gtk::ApplicationWindow::new(app);
+    window.add_css_class(css_class);
+    window.set_decorated(false);
+    window.set_focusable(false);
+    window.init_layer_shell();
+    window.set_layer(Layer::Overlay);
+    window.set_namespace(Some(namespace));
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.set_exclusive_zone(-1);
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&format!("window.{css_class} {{ background: transparent; }}"));
+    if let Some(d) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+
+    // Click-through: an empty input region, set on realize and again on
+    // map in case the toolkit replaces it while configuring the surface.
+    window.connect_realize(empty_input_region);
+    window.connect_map(empty_input_region);
+    window
+}
+
 impl Perch {
     pub fn new(app: &gtk::Application) -> Perch {
-        let window = gtk::ApplicationWindow::new(app);
-        window.add_css_class("yggd-perch");
-        window.set_decorated(false);
-        window.set_focusable(false);
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_namespace(Some("yggdrasil-perch"));
-        window.set_keyboard_mode(KeyboardMode::None);
+        let window = overlay_window(app, "yggdrasil-perch", "yggd-perch");
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
-        window.set_exclusive_zone(-1);
         window.set_default_size(1, 1);
-
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string("window.yggd-perch { background: transparent; }");
-        if let Some(d) = gtk::gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(&d, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        }
-
-        // Click-through: an empty input region, set on realize and again on
-        // map in case the toolkit replaces it while configuring the surface.
-        window.connect_realize(empty_input_region);
-        window.connect_map(empty_input_region);
 
         let area = gtk::DrawingArea::new();
         area.set_hexpand(true);
@@ -192,12 +207,7 @@ impl Perch {
         if self.inner.borrow().monitor.as_deref() == Some(name) {
             return;
         }
-        let Some(display) = gtk::gdk::Display::default() else { return };
-        let monitors = display.monitors();
-        let found = (0..monitors.n_items())
-            .filter_map(|n| monitors.item(n).and_downcast::<gtk::gdk::Monitor>())
-            .find(|m| m.connector().as_deref() == Some(name));
-        let Some(m) = found else { return };
+        let Some(m) = gdk_monitor(name) else { return };
         self.inner.borrow_mut().monitor = Some(name.to_owned());
         let visible = self.window.is_visible();
         if visible {

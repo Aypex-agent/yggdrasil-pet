@@ -165,7 +165,7 @@ impl SessionStore {
                     s.pending = if fired >= MAX_SUMMONS {
                         Pending::None
                     } else {
-                        Pending::Summons { fired, next: next + REPEAT }
+                        Pending::Summons { fired, next: next.max(now) + REPEAT }
                     };
                     cues.push(Cue { kind: CueKind::Summons, session: name.clone(), workspace });
                 }
@@ -354,6 +354,19 @@ mod tests {
         assert_eq!(n(&mut s, 180_000).len(), 1);
         assert!(n(&mut s, 270_000).is_empty());
         assert!(n(&mut s, 400_000).is_empty());
+    }
+
+    #[test]
+    fn stalled_attention_does_not_burst() {
+        let t0 = Instant::now();
+        let (mut s, _p, _w) = bound(EventKind::Attention, t0);
+        let f = Some("0xb");
+        let n = |s: &mut SessionStore, secs_| s.due_cues(f, 1, t0 + Duration::from_secs(secs_));
+        assert_eq!(n(&mut s, 0).len(), 1);
+        assert_eq!(n(&mut s, 400).len(), 1);
+        assert!(n(&mut s, 401).is_empty());
+        assert_eq!(n(&mut s, 490).len(), 1);
+        assert!(n(&mut s, 1000).is_empty());
     }
 
     #[test]
