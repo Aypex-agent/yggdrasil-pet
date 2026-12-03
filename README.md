@@ -1,8 +1,9 @@
 # yggdrasil-pet
 
 A Wayland (Hyprland) overlay daemon that draws Odin's ravens, Huginn and
-Muninn, on a branch above your terminal windows and animates them to show what
-your coding agents are doing: thinking, reading, running tools, finishing,
+Muninn, on a branch in the top padding of the focused Omarchy agent terminal
+(window class `org.omarchy.agent`; plain Ghostty windows are left alone) and
+animates them to show what your coding agents are doing: thinking, reading, running tools, finishing,
 failing, or waiting for you. Agents report state over a Unix datagram socket;
 Claude Code is wired up through hooks and the `ygg-emit` sender.
 
@@ -48,7 +49,7 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `pad` | `96` | Height of the overlay band, px; the band is inside the terminal's top padding and must match Ghostty's `window-padding-y` top value. The branch is the bottom 40 px. |
+| `pad` | `96` | Height of the overlay band, px; the band is inside the agent terminal's top padding and must match it. The branch is the bottom half, the headroom the top half. |
 | `offset_y` | `0` | Vertical nudge of the band, px (negative is up). |
 | `fps_active` | `60` | Frame rate while an agent is active. |
 | `fps_idle` | `30` | Frame rate while idle (hidden uses 0). |

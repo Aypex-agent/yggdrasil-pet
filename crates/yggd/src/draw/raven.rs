@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn raven_rests_on_the_branch_for_any_pad() {
-        for (pad, feet) in [(96, 58.0), (120, 82.0)] {
+        for (pad, feet) in [(96, 50.0), (80, 42.0), (120, 62.0)] {
             let mut r = Raven::new(Actor::Huginn);
             for _ in 0..60 {
                 r.update(1.0 / 30.0, &scene(EventKind::Idle, pad));

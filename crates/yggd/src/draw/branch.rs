@@ -8,12 +8,15 @@ use ygg_core::protocol::{Actor, EventKind};
 use super::shapes::{chamfer_poly, chamfer_rect, set_rgb};
 use super::{SceneActor, SceneState};
 
-/// The branch is the bottom `HEIGHT` px of the band; the rest is headroom.
-pub const HEIGHT: f64 = 40.0;
+/// Height of the branch in a band `band_h` px tall: its bottom half. The
+/// headroom above takes the rest.
+pub fn height(band_h: f64) -> f64 {
+    (band_h / 2.0).floor().max(0.0)
+}
 
 /// Y of the branch top in a band `band_h` px tall.
 pub fn top(band_h: f64) -> f64 {
-    (band_h - HEIGHT).max(0.0)
+    band_h.max(0.0) - height(band_h)
 }
 
 const SWEEP_SECS: f64 = 0.8;
@@ -41,8 +44,9 @@ pub fn flicker_on(t: f64) -> bool {
 
 pub struct Branch {
     w: f64,
-    /// Y of the branch top: the band is `top + HEIGHT` tall.
+    /// Y of the branch top and its height: the band is `top + height` tall.
     top: f64,
+    height: f64,
     state: EventKind,
     lead: Actor,
     t: f64,
@@ -50,11 +54,11 @@ pub struct Branch {
 
 impl Branch {
     pub fn new() -> Branch {
-        Branch { w: 0.0, top: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
+        Branch { w: 0.0, top: 0.0, height: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
     }
 
     /// Quantized look of the branch: state effects at whole-pixel steps.
-    pub fn pose_key(&self) -> [i32; 5] {
+    pub fn pose_key(&self) -> [i32; 6] {
         let w = self.w as i32;
         let fx = match self.state {
             EventKind::ToolExec => (0..PULSES).map(|k| pulse_pos(self.t, self.w, k).round() as i32).sum(),
@@ -62,7 +66,7 @@ impl Branch {
             EventKind::Error if self.t < FLICKER_SECS => 1 + flicker_on(self.t) as i32,
             _ => 0,
         };
-        [w, self.top as i32, self.state as i32, self.lead as i32, fx]
+        [w, self.top as i32, self.height as i32, self.state as i32, self.lead as i32, fx]
     }
 
     fn body(&self, cr: &Context, pal: &Palette) {
@@ -75,10 +79,10 @@ impl Branch {
                 (10.0, self.top),
                 (w - 10.0, self.top),
                 (w, self.top + 8.0),
-                (w, self.top + HEIGHT - 10.0),
-                (w - 14.0, self.top + HEIGHT),
-                (14.0, self.top + HEIGHT),
-                (0.0, self.top + HEIGHT - 10.0),
+                (w, self.top + self.height - 10.0),
+                (w - 14.0, self.top + self.height),
+                (14.0, self.top + self.height),
+                (0.0, self.top + self.height - 10.0),
             ],
         );
         let _ = cr.fill();
@@ -162,6 +166,7 @@ impl SceneActor for Branch {
     fn update(&mut self, _dt: f64, s: &SceneState) {
         self.w = s.band.w as f64;
         self.top = top(s.band.h as f64);
+        self.height = height(s.band.h as f64);
         self.state = s.view.state;
         self.lead = s.view.lead.unwrap_or(Actor::Huginn);
         self.t = s.t;
@@ -195,7 +200,7 @@ impl SceneActor for Branch {
                 let px = pulse_pos(self.t, self.w, k);
                 for (half, alpha) in [(30.0, 0.35), (18.0, 0.7), (7.0, 1.0)] {
                     cr.save().ok();
-                    cr.rectangle(px - half, self.top, half * 2.0, HEIGHT);
+                    cr.rectangle(px - half, self.top, half * 2.0, self.height);
                     cr.clip();
                     set_rgb(cr, pal.vein_active, alpha);
                     self.vein_path(cr);
@@ -214,13 +219,13 @@ impl SceneActor for Branch {
                 &[
                     (front - 90.0 + skew, self.top),
                     (front + skew, self.top),
-                    (front, self.top + HEIGHT),
-                    (front - 90.0, self.top + HEIGHT),
+                    (front, self.top + self.height),
+                    (front - 90.0, self.top + self.height),
                 ],
             );
             let _ = cr.fill();
             cr.save().ok();
-            cr.rectangle(front - 90.0, self.top, 90.0, HEIGHT);
+            cr.rectangle(front - 90.0, self.top, 90.0, self.height);
             cr.clip();
             set_rgb(cr, pal.sweep, 1.0);
             self.vein_path(cr);
@@ -249,10 +254,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn branch_is_the_bottom_40px_of_the_band() {
-        assert_eq!(top(96.0), 56.0);
-        assert_eq!(top(120.0), 80.0);
-        assert_eq!(top(30.0), 0.0, "a band shorter than the branch keeps it inside");
+    fn branch_is_bottom_half_of_band() {
+        assert_eq!((top(96.0), height(96.0)), (48.0, 48.0));
+        assert_eq!((top(80.0), height(80.0)), (40.0, 40.0));
+        assert_eq!(top(81.0) + height(81.0), 81.0, "branch reaches the band bottom");
     }
 
     #[test]

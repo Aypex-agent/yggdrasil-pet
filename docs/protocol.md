@@ -49,3 +49,7 @@ Send `pid` = the agent process's own pid (`os.getpid()` in Python,
 `process.pid` in Node). `yggd` walks the pid's ancestry to find the terminal
 window, so the event binds to the terminal the agent runs in. Without a pid the
 event cannot be placed on a window.
+
+Only Omarchy agent terminals (window class `org.omarchy.agent`) carry a perch.
+An agent in a plain Ghostty window, or any other terminal, never shows on a
+perch; its attention events still play an unbound summons.

@@ -1,6 +1,8 @@
 use serde::Deserialize;
 
-pub const TARGET_CLASSES: [&str; 2] = ["com.mitchellh.ghostty", "org.omarchy.agent"];
+/// Window classes the perch follows: Omarchy's agent terminals only. Plain
+/// Ghostty windows are left alone.
+pub const TARGET_CLASSES: [&str; 1] = ["org.omarchy.agent"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Workspace {
@@ -248,6 +250,8 @@ mod tests {
         c.class = "firefox".into();
         assert!(!is_target(&c));
         c.class = "com.mitchellh.ghostty".into();
+        assert!(!is_target(&c), "plain Ghostty is not a target");
+        c.class = "org.omarchy.agent".into();
         assert!(is_target(&c));
     }
 }

@@ -111,9 +111,9 @@ mod tests {
     }
 
     #[test]
-    fn perch_shown_for_both_target_classes() {
+    fn perch_shown_for_agent_terminals_only() {
         assert!(perch_visible(Some(&client("org.omarchy.agent", (0, 35), "2", 0))));
-        assert!(perch_visible(Some(&client("com.mitchellh.ghostty", (0, 35), "2", 0))));
+        assert!(!perch_visible(Some(&client("com.mitchellh.ghostty", (0, 35), "2", 0))), "plain Ghostty is left alone");
     }
 
     #[test]

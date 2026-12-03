@@ -1,4 +1,4 @@
-//! yggd: draws a perch band above the focused Ghostty window and listens for
+//! yggd: draws a perch band over the focused agent terminal and listens for
 //! agent events.
 
 mod draw;
@@ -292,7 +292,7 @@ mod tests {
     fn client_converts_to_window_ref() {
         let c = Client {
             address: "0xabc".into(),
-            class: "com.mitchellh.ghostty".into(),
+            class: "org.omarchy.agent".into(),
             pid: 4242,
             at: (10, 20),
             size: (30, 40),

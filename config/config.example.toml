@@ -1,9 +1,9 @@
 # yggdrasil-pet configuration. Every key is optional; values shown are defaults.
 
-# Height of the overlay band, in pixels. The band sits inside the terminal's
-# top padding, so this must match the top value of Ghostty's
-# `window-padding-y`. The branch is the bottom 40 px; the rest is headroom
-# for the ravens.
+# Height of the overlay band, in pixels. The band sits inside the top padding
+# of Omarchy's agent terminals (class org.omarchy.agent; plain Ghostty
+# windows are left alone), so this must match that top padding. The branch is
+# the bottom half of the band; the top half is headroom for the ravens.
 pad = 96
 
 # Vertical nudge of the band, in pixels (negative moves it up).
