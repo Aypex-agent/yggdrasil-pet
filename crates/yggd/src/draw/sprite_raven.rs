@@ -3,7 +3,7 @@
 //! colours (red eyes, cyan accents); when the raven is active its theme colour
 //! floods the eye and accent masks, with a phosphor halo around them.
 
-use gtk4::cairo::{Context, Filter, ImageSurface, SurfacePattern};
+use gtk4::cairo::{Context, Filter, Format, ImageSurface, SurfacePattern};
 use ygg_core::palette::Palette;
 use ygg_core::protocol::Actor;
 
@@ -27,17 +27,76 @@ const FLOOD_ALPHA_PER_GLOW: f64 = 1.0;
 /// at `BLOOM_NEAR` of the glow, and 2 units out at `BLOOM_FAR`.
 const BLOOM_NEAR: f64 = 0.45;
 const BLOOM_FAR: f64 = 0.2;
-/// The 8 directions the bloom is painted in.
-const BLOOM_DIRS: [(f64, f64); 8] =
-    [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)];
+/// How far the bloom reaches, in raven units, and so the margin of a halo image.
+const BLOOM_REACH: i32 = 2;
+
+/// The cached halo of one mask: coverage images (alpha 255) of the near ring
+/// (within 1 unit of the mask, not on it) and the far ring (within 2, not
+/// within 1), Chebyshev squares, each `BLOOM_REACH` larger than the mask on
+/// every side. Built once, so a frame costs one `mask` per ring.
+struct Halo {
+    near: ImageSurface,
+    far: ImageSurface,
+}
+
+impl Halo {
+    fn new(mask: &ImageSurface) -> Option<Halo> {
+        let (w, h) = (mask.width(), mask.height());
+        let (hw, hh) = (w + 2 * BLOOM_REACH, h + 2 * BLOOM_REACH);
+        // Copy the mask into a surface we own, offset by the margin, to read its alpha.
+        let mut copy = ImageSurface::create(Format::ARgb32, hw, hh).ok()?;
+        {
+            let cr = Context::new(&copy).ok()?;
+            cr.set_source_surface(mask, f64::from(BLOOM_REACH), f64::from(BLOOM_REACH)).ok()?;
+            cr.paint().ok()?;
+        }
+        let stride = copy.stride() as usize;
+        let data = copy.data().ok()?;
+        let on = |x: i32, y: i32| {
+            (0..hw).contains(&x) && (0..hh).contains(&y) && data[y as usize * stride + x as usize * 4 + 3] != 0
+        };
+        // Chebyshev distance to the nearest mask pixel, capped at the reach + 1.
+        let dist = |x: i32, y: i32| {
+            (1..=BLOOM_REACH)
+                .find(|&r| (-r..=r).any(|dy| (-r..=r).any(|dx| on(x + dx, y + dy))))
+                .unwrap_or(BLOOM_REACH + 1)
+        };
+        let ring = |d: i32| -> Option<ImageSurface> {
+            let mut out = ImageSurface::create(Format::ARgb32, hw, hh).ok()?;
+            let ostride = out.stride() as usize;
+            {
+                let mut o = out.data().ok()?;
+                for y in 0..hh {
+                    for x in 0..hw {
+                        if !on(x, y) && dist(x, y) == d {
+                            let i = y as usize * ostride + x as usize * 4;
+                            o[i..i + 4].copy_from_slice(&[255; 4]);
+                        }
+                    }
+                }
+            }
+            Some(out)
+        };
+        let (near, far) = (ring(1)?, ring(2)?);
+        drop(data);
+        Some(Halo { near, far })
+    }
+}
 
 pub struct SpriteRaven {
     art: RavenArt,
+    /// Per part (same order), the halos of its eye and accent masks.
+    halos: Vec<[Option<Halo>; 2]>,
 }
 
 impl SpriteRaven {
     pub fn new(art: RavenArt) -> SpriteRaven {
-        SpriteRaven { art }
+        let halos = art
+            .parts
+            .iter()
+            .map(|p| [&p.eye_mask, &p.accent_mask].map(|m| m.as_ref().and_then(Halo::new)))
+            .collect();
+        SpriteRaven { art, halos }
     }
 }
 
@@ -61,20 +120,7 @@ fn blit(cr: &Context, img: &ImageSurface, origin: (f64, f64), rgb: Option<((f64,
     cr.restore().ok();
 }
 
-/// The halo `dist` units out: the mask painted offset in the 8 directions
-/// into a group, then laid over at `alpha`, so overlapping offsets do not add
-/// up and the halo has one even strength.
-fn bloom(cr: &Context, mask: &ImageSurface, origin: (f64, f64), dist: f64, rgb: (f64, f64, f64), alpha: f64) {
-    cr.push_group();
-    for (dx, dy) in BLOOM_DIRS {
-        blit(cr, mask, (origin.0 + dx * dist, origin.1 + dy * dist), Some((rgb, 1.0)));
-    }
-    if cr.pop_group_to_source().is_ok() {
-        let _ = cr.paint_with_alpha(alpha);
-    }
-}
-
-fn draw_part(cr: &Context, part: &Part, pose: &RavenPose, active: (f64, f64, f64)) {
+fn draw_part(cr: &Context, part: &Part, halos: &[Option<Halo>; 2], pose: &RavenPose, active: (f64, f64, f64)) {
     cr.save().ok();
     let (px, py) = part.pivot;
     cr.translate(px, py);
@@ -95,10 +141,15 @@ fn draw_part(cr: &Context, part: &Part, pose: &RavenPose, active: (f64, f64, f64
     let glow = pose.glow.clamp(0.0, 1.0);
     if glow > 0.0 {
         let masks = [&part.eye_mask, &part.accent_mask];
-        // Halo first, the flood on top of it.
-        for mask in masks.into_iter().flatten() {
-            bloom(cr, mask, part.origin, 2.0, active, BLOOM_FAR * glow);
-            bloom(cr, mask, part.origin, 1.0, active, BLOOM_NEAR * glow);
+        // Halo first (below a visible alpha it is skipped), the flood on top of it.
+        let reach = f64::from(BLOOM_REACH);
+        let halo_origin = (part.origin.0 - reach, part.origin.1 - reach);
+        for halo in halos.iter().flatten() {
+            for (img, strength) in [(&halo.far, BLOOM_FAR), (&halo.near, BLOOM_NEAR)] {
+                if strength * glow >= 1.0 / 255.0 {
+                    blit(cr, img, halo_origin, Some((active, strength * glow)));
+                }
+            }
         }
         for mask in masks.into_iter().flatten() {
             blit(cr, mask, part.origin, Some((active, (FLOOD_ALPHA_PER_GLOW * glow).min(1.0))));
@@ -120,8 +171,8 @@ impl RavenSkin for SpriteRaven {
         cr.save().ok();
         cr.translate(pose.x, pose.y);
         cr.scale(sx, pose.stretch);
-        for part in &self.art.parts {
-            draw_part(cr, part, pose, (active.0, active.1, active.2));
+        for (part, halos) in self.art.parts.iter().zip(&self.halos) {
+            draw_part(cr, part, halos, pose, (active.0, active.1, active.2));
         }
         cr.restore().ok();
     }
@@ -319,6 +370,14 @@ mod tests {
         let px = on.at(EYE.0 + 2, EYE.1);
         assert!((i32::from(px[3]) - 51).abs() <= 2, "alpha {px:?}");
         hue(px);
+        // The far ring is a filled Chebyshev square, not dots on the axes: the
+        // knight-move and corner pixels (all over clear background) get 0.2 too.
+        for (dx, dy) in [(2, -1), (2, -2), (1, -2), (0, -2), (-1, -2)] {
+            let px = on.at(EYE.0 + dx, EYE.1 + dy);
+            assert!((i32::from(px[3]) - 51).abs() <= 2, "alpha at ({dx},{dy}): {px:?}");
+            hue(px);
+        }
+        assert_eq!(on.at(EYE.0 + 3, EYE.1 - 1)[3], 0);
         // Three units out: nothing.
         assert_eq!(on.at(EYE.0 + 3, EYE.1)[3], 0);
         // At rest it is clear; at half glow the halo is half as strong.
