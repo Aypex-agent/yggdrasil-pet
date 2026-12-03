@@ -283,6 +283,63 @@ mod tests {
         }
     }
 
+    /// A manual check of a packed art dir, not a regression test: renders the
+    /// whole band (branch + both ravens, settled) at a few widths, idle and
+    /// thinking, at 1x and 3x, into `YGGD_ART_CHECK_OUT` (default `/tmp`):
+    /// `YGGD_ART_CHECK_DIR=/path cargo test -p yggd band_check -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs YGGD_ART_CHECK_DIR"]
+    fn band_check() {
+        use gtk4::cairo::{Context, Filter, Format, ImageSurface, SurfacePattern};
+        let Ok(dir) = std::env::var("YGGD_ART_CHECK_DIR") else { return };
+        let out = std::path::PathBuf::from(std::env::var("YGGD_ART_CHECK_OUT").unwrap_or_else(|_| "/tmp".into()));
+        let (ravens, branch) = crate::art::load_art(std::path::Path::new(&dir));
+        let raven = |a: Option<crate::art::RavenArt>| -> Rc<dyn RavenSkin> {
+            match a {
+                Some(a) => Rc::new(sprite_raven::SpriteRaven::new(a)),
+                None => Rc::new(ProceduralRaven),
+            }
+        };
+        let (h, m) = (raven(ravens.huginn), raven(ravens.muninn));
+        let b: Rc<dyn BranchSkin> = match branch {
+            Some(a) => Rc::new(sprite_branch::SpriteBranch::new(a)),
+            None => Rc::new(ProceduralBranch),
+        };
+        let pal = Palette::fallback_cybr();
+        for w in [640, 950, 1910] {
+            for kind in [EventKind::Idle, EventKind::Thinking] {
+                let mut st = state(kind, 0.0);
+                st.band.w = w;
+                let mut s = Scene::new(h.clone(), m.clone(), b.clone());
+                for n in 0..90 {
+                    st.t = f64::from(n) * FRAME;
+                    s.update(FRAME, &st);
+                }
+                let band = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+                {
+                    let cr = Context::new(&band).unwrap();
+                    cr.set_source_rgb(0.06, 0.08, 0.13);
+                    cr.paint().unwrap();
+                    s.draw(&cr, &pal);
+                }
+                for scale in [1, 3] {
+                    let surf = ImageSurface::create(Format::ARgb32, w * scale, 96 * scale).unwrap();
+                    {
+                        let cr = Context::new(&surf).unwrap();
+                        cr.scale(f64::from(scale), f64::from(scale));
+                        let p = SurfacePattern::create(&band);
+                        p.set_filter(Filter::Nearest);
+                        cr.set_source(&p).unwrap();
+                        cr.paint().unwrap();
+                    }
+                    let path = out.join(format!("band_{w}_{kind:?}_{scale}x.png").to_lowercase());
+                    surf.write_to_png(&mut std::fs::File::create(&path).unwrap()).unwrap();
+                    println!("wrote {}", path.display());
+                }
+            }
+        }
+    }
+
     /// A sloped-middle branch (so each tile is a saw tooth, far from a
     /// straight line) drawn offscreen: the vein rails must sit at centreline
     /// y +/- 6 and not at the straight-line position. With `YGG_RENDER_DIR`

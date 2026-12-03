@@ -1,0 +1,140 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "SDXL base"
+    },
+    "inputs": {
+      "ckpt_name": "sd_xl_base_1.0.safetensors"
+    }
+  },
+  "2": {
+    "class_type": "LoraLoader",
+    "_meta": {
+      "title": "Pixel Art XL LoRA"
+    },
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "clip": [
+        "1",
+        1
+      ],
+      "lora_name": "pixel-art-xl.safetensors",
+      "strength_model": 1.0,
+      "strength_clip": 1.0
+    }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Positive prompt"
+    },
+    "inputs": {
+      "clip": [
+        "2",
+        1
+      ],
+      "text": "pixel art, one long straight horizontal section of a thick (gnarled ancient tree limb:1.3) seen from the side, even thickness, running off both edges of the image, (deep furrowed bark, cracks, knots, small burls, uneven lumpy outline:1.2), dark slate-navy bark with blue-grey bark plates and deep violet shadows, no leaves, clean hard dark outline, game sprite, (isolated on a plain flat solid purple background:1.2)"
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Negative prompt"
+    },
+    "inputs": {
+      "clip": [
+        "2",
+        1
+      ],
+      "text": "leaves, moss, green, foliage, tree crown, flowers, birds, trunk, roots, ground, sky, scenery, multiple branches, thin twig, vertical, brown wood, orange, blue background, purple background, gradient background, magenta branch, pink bark, text, watermark, frame, blurry, photo, 3d render, tip, end, fork, twigs, side branches, stump, base, roots, symmetrical, face, eye"
+    }
+  },
+  "9": {
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "Blend (img2img)"
+    },
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "positive": [
+        "3",
+        0
+      ],
+      "negative": [
+        "4",
+        0
+      ],
+      "latent_image": [
+        "13",
+        0
+      ],
+      "seed": 1001,
+      "steps": 30,
+      "cfg": 6.5,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 0.3
+    }
+  },
+  "10": {
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "Decode"
+    },
+    "inputs": {
+      "samples": [
+        "9",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    }
+  },
+  "11": {
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save blend"
+    },
+    "inputs": {
+      "images": [
+        "10",
+        0
+      ],
+      "filename_prefix": "ygg/branch_mid"
+    }
+  },
+  "12": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Composite to blend"
+    },
+    "inputs": {
+      "image": "ygg_mid_init.png"
+    }
+  },
+  "13": {
+    "class_type": "VAEEncode",
+    "_meta": {
+      "title": "Encode composite"
+    },
+    "inputs": {
+      "pixels": [
+        "12",
+        0
+      ],
+      "vae": [
+        "1",
+        2
+      ]
+    }
+  }
+}

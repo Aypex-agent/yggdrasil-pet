@@ -73,6 +73,35 @@ at x = width.
 6. `pack` into `assets/art`; point `art_dir` at it or copy it to
    `~/.local/share/yggdrasil-pet/art`.
 
+### The branch (scripts in `scripts/`)
+
+The picked branch render (`source/branch_pick.png`, seed 5203) has only ~50 px
+of steady limb at 1/5 scale, which tiles into an obvious rope across a wide
+band. So the middle tile comes from a second render of a long straight limb:
+
+1. `cut_branch.py source/branch_pick.png CUT.png` keys the pick (backdrop and
+   drop shadow, flood-filled from the backdrop).
+2. `workflows/branch_mid.json`: img2img (no ControlNet) from a 1536x384 strip
+   that repeats the pick's steady section (pick columns 403-648, rows 240-624)
+   on its backdrop colour; then `cut_branch.py --span MID.png MID_CUT.png`
+   (per-column span keying: these renders' backdrop is close to the bark).
+3. `compose_branch.py CUT.png MID_CUT.png --g0 120 --len 1400 --ref 648,300,1100,520 STRIP.png`
+   matches the middle's bark to the pick's base, makes a seamless 1400 px tile
+   and fades the pick's tip and base into it; it prints the `--cuts`.
+4. `ygg-art reduce --scale 0.2 --palette palette_branch.json`, then `ygg-art
+   branch --cuts ... --height 48`, then `limb_lines.py BRANCH_DIR` to re-derive
+   the base's perch and centreline from the limb (not the twig tips).
+
+`palette.json` is derived from both birds' part cuts and the keyed pick
+(`palette --from source/{huginn,muninn}_parts/{head,body,tail,legs,wing_near}.png
+CUT.png`). `palette_branch.json` is its bark subset (c02 c03 c05 c07 c08 c10,
+plus the reserved eye/accent the format needs): the pick only uses those, and
+the full set turns the middle's highlights into the birds' cyan.
+
+To see a packed set whole: `YGGD_ART_CHECK_DIR=DIR YGGD_ART_CHECK_OUT=OUT cargo
+test -p yggd band_check -- --ignored` renders the band (branch and both ravens)
+at 640/950/1910 px, idle and thinking, at 1x and 3x.
+
 ### Raven units for `origin`, `pivot` and `beak_tip`
 
 They are post-reduce raven units with the feet at the origin (facing right, y
