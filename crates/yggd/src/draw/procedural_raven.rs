@@ -90,6 +90,16 @@ impl RavenSkin for ProceduralRaven {
         // pixel of air; the standing silhouette is 30 tall, plus a pixel.
         RavenMetrics { half_span: 30.0, height: 31.0, beak_tip: (29.0, -25.0) }
     }
+
+    fn beak_tip_at(&self, pose: &RavenPose) -> (f64, f64) {
+        // The draw transform, facing right: lean toward the facing, tilt, then
+        // grow (and stretch) about the feet.
+        let (bx, by) = self.metrics().beak_tip;
+        let grow = 1.0 + PECK_GROW * pose.peck;
+        let (x, y) = (grow * bx, pose.stretch * grow * by);
+        let (sin, cos) = pose.head_tilt.sin_cos();
+        (PECK_LEAN_PX * pose.peck + x * cos - y * sin, x * sin + y * cos)
+    }
 }
 
 #[cfg(test)]

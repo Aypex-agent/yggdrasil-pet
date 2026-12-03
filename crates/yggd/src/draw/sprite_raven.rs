@@ -106,6 +106,23 @@ impl RavenSkin for SpriteRaven {
             beak_tip: self.art.beak_tip,
         }
     }
+
+    fn beak_tip_at(&self, pose: &RavenPose) -> (f64, f64) {
+        // The head part's transform in `draw_part`, applied to the beak tip:
+        // shift by the peck, tilt and grow about the head's pivot; then the
+        // whole raven's stretch.
+        let (bx, by) = self.art.beak_tip;
+        let Some(head) = self.art.parts.iter().find(|p| p.name == "head") else {
+            return (bx, by * pose.stretch);
+        };
+        let (px, py) = head.pivot;
+        let grow = 1.0 + PECK_GROW * pose.peck;
+        let (dx, dy) = (grow * (bx - px), grow * (by - py));
+        let (sin, cos) = pose.head_tilt.sin_cos();
+        let x = px + PECK_DX * pose.peck + dx * cos - dy * sin;
+        let y = py + PECK_DY * pose.peck + dx * sin + dy * cos;
+        (x, y * pose.stretch)
+    }
 }
 
 #[cfg(test)]

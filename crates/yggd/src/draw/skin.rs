@@ -43,6 +43,12 @@ pub struct RavenMetrics {
 pub trait RavenSkin {
     fn draw(&self, cr: &Context, pal: &Palette, pose: &RavenPose);
     fn metrics(&self) -> RavenMetrics;
+    /// Where the beak tip is drawn for `pose`, in the same units as
+    /// `RavenMetrics::beak_tip` (facing right, feet at the origin): a skin that
+    /// moves its head (a peck, a tilt) says where that puts the beak.
+    fn beak_tip_at(&self, _pose: &RavenPose) -> (f64, f64) {
+        self.metrics().beak_tip
+    }
 }
 
 /// A way of drawing the branch body. The cyber layer (veins, runes, effects)

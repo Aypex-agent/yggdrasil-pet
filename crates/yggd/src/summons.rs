@@ -181,6 +181,13 @@ fn summons_frame(t: f64, corner: Corner, kind: CueKind, repeat: u32, w: f64, h: 
     out
 }
 
+/// Centre of the tap flash in raven units about the feet: the skin's beak tip
+/// for `pose` (peck included), mirrored with `face`.
+fn flash_centre(skin: &dyn RavenSkin, pose: &RavenPose, face: i8) -> (f64, f64) {
+    let (bx, by) = skin.beak_tip_at(pose);
+    (bx * f64::from(face), by)
+}
+
 fn paint(cr: &gtk::cairo::Context, pal: &Palette, skin: &Rc<dyn RavenSkin>, cue: &Cue, corner: Corner, t: f64, (w, h): (f64, f64)) {
     cr.save().ok();
     cr.set_operator(gtk::cairo::Operator::Clear);
@@ -195,13 +202,13 @@ fn paint(cr: &gtk::cairo::Context, pal: &Palette, skin: &Rc<dyn RavenSkin>, cue:
         cr.rotate(f.tilt * f.face as f64);
         cr.scale(f.scale, f.scale);
         // A cue raven does not breathe: neutral stretch.
-        skin.draw(cr, pal, &RavenPose { stretch: 1.0, peck: f.peck, ..raven.pose() });
+        let pose = RavenPose { stretch: 1.0, peck: f.peck, ..raven.pose() };
+        skin.draw(cr, pal, &pose);
         if f.peck > FLASH_THRESHOLD {
-            // Tap flash at the beak tip, mirrored with facing.
-            let (bx, by) = skin.metrics().beak_tip;
+            let (bx, by) = flash_centre(skin.as_ref(), &pose, f.face);
             let c = pal.huginn_active;
             cr.set_source_rgba(c.0, c.1, c.2, f.peck);
-            cr.rectangle(bx * f.face as f64 - FLASH_SIZE / 2.0, by - FLASH_SIZE / 2.0, FLASH_SIZE, FLASH_SIZE);
+            cr.rectangle(bx - FLASH_SIZE / 2.0, by - FLASH_SIZE / 2.0, FLASH_SIZE, FLASH_SIZE);
             let _ = cr.fill();
         }
         cr.restore().ok();
@@ -426,6 +433,54 @@ mod tests {
         for k in [CueKind::Peek, CueKind::Summons] {
             assert_eq!(watchdog(k), Duration::from_secs_f64(total_secs(k) + 2.0));
         }
+    }
+
+    fn cue_pose(peck: f64, facing: i8) -> RavenPose {
+        RavenPose {
+            who: Actor::Huginn,
+            x: 0.0,
+            y: 0.0,
+            facing,
+            stretch: 1.0,
+            head_tilt: 0.0,
+            spread: 0.0,
+            glow: 1.0,
+            peck,
+        }
+    }
+
+    fn assert_flash_on(skin: &dyn RavenSkin, want: (f64, f64)) {
+        for face in [1, -1] {
+            let (x, y) = flash_centre(skin, &cue_pose(1.0, face), face);
+            let want = (want.0 * f64::from(face), want.1);
+            let d = ((x - want.0).powi(2) + (y - want.1).powi(2)).sqrt();
+            assert!(d <= 0.5, "face {face}: flash at {:?}, beak drawn at {want:?}", (x, y));
+        }
+    }
+
+    #[test]
+    fn flash_lands_on_the_pecking_procedural_beak() {
+        use crate::draw::procedural_raven::ProceduralRaven;
+        // The whole body leans 2 units toward the facing and grows by 8%.
+        let (bx, by) = ProceduralRaven.metrics().beak_tip;
+        let grow = 1.08;
+        assert_flash_on(&ProceduralRaven, (2.0 + grow * bx, grow * by));
+    }
+
+    #[test]
+    fn flash_lands_on_the_pecking_sprite_beak() {
+        use crate::art::{load_art, sprite_fixture};
+        use crate::draw::sprite_raven::SpriteRaven;
+        let t = tempfile::tempdir().unwrap();
+        sprite_fixture::write(t.path());
+        let art = load_art(t.path()).0.expect("fixture raven loads");
+        let pivot = art.parts.iter().find(|p| p.name == "head").unwrap().pivot;
+        let beak = art.beak_tip;
+        let skin = SpriteRaven::new(art);
+        // The head moves (3, 1) and grows by 15% about its pivot.
+        let grow = 1.15;
+        let want = (pivot.0 + 3.0 + grow * (beak.0 - pivot.0), pivot.1 + 1.0 + grow * (beak.1 - pivot.1));
+        assert_flash_on(&skin, want);
     }
 
     #[test]
