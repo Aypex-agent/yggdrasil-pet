@@ -5,7 +5,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use ygg_core::claude::map_claude_hook;
+use ygg_core::claude::{ClaudeHook, map_claude_hook};
 use ygg_core::protocol::{Actor, Event, EventKind};
 
 fn socket_path() -> Option<PathBuf> {
@@ -60,8 +60,7 @@ fn build_event() -> Option<Event> {
     if args.first().map(String::as_str) == Some("--claude") {
         let mut buf = Vec::new();
         std::io::stdin().read_to_end(&mut buf).ok()?;
-        let hook: Value = serde_json::from_slice(&buf).ok()?;
-        map_claude_hook(&hook, ppid)
+        map_claude_hook(&ClaudeHook::from_slice(&buf)?, ppid)
     } else {
         manual_event(args, ppid)
     }

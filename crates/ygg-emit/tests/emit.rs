@@ -182,3 +182,31 @@ fn emit_full_queue_does_not_block() {
     };
     assert!(status.success());
 }
+
+#[test]
+fn emit_claude_large_tool_response_is_fast() {
+    // PostToolUse carries the whole tool output; only five fields matter.
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, path) = listener(dir.path());
+    let line = r#"{"n":12345,"text":"lorem ipsum dolor sit amet \"quoted\" \u00e9\n","tags":["a","b",true,null,1.5]},"#;
+    let mut resp = String::from("[");
+    while resp.len() < 2 * 1024 * 1024 {
+        resp.push_str(line);
+    }
+    resp.push_str("{}]");
+    let hook = format!(
+        r#"{{"hook_event_name":"PostToolUse","session_id":"big","tool_name":"Bash","tool_input":{{"command":"cat"}},"tool_response":{resp}}}"#
+    );
+    assert!(hook.len() > 2 * 1024 * 1024);
+    let t = Instant::now();
+    let out = run(&path, &["--claude"], Some(&hook));
+    let took = t.elapsed();
+    assert_silent_ok(&out);
+    assert!(took < Duration::from_millis(200), "took {took:?}");
+    let mut buf = [0u8; 4096];
+    let n = sock.recv(&mut buf).unwrap();
+    let e = parse_datagram(&buf[..n]).unwrap();
+    assert_eq!(e.event, EventKind::Thinking);
+    assert_eq!(e.session, "big");
+    assert_eq!(e.detail.as_deref(), Some("Bash"));
+}

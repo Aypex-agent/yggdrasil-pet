@@ -1,14 +1,118 @@
+use std::borrow::Cow;
+use std::fmt;
+
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
 use crate::protocol::{Event, EventKind};
-use serde_json::Value;
 
 const READ_TOOLS: [&str; 6] = ["Read", "Grep", "Glob", "NotebookRead", "WebFetch", "WebSearch"];
 
+/// The fields of a Claude Code hook payload the pet reads. Strings borrow from
+/// the input where they can; every other field (such as PostToolUse's large
+/// `tool_response`) is skipped without being built.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClaudeHook<'a> {
+    pub hook_event_name: Option<Cow<'a, str>>,
+    pub session_id: Option<Cow<'a, str>>,
+    pub tool_name: Option<Cow<'a, str>>,
+    pub notification_type: Option<Cow<'a, str>>,
+    pub message: Option<Cow<'a, str>>,
+}
+
+impl<'a> ClaudeHook<'a> {
+    /// Parse a hook payload. `None` unless it is a JSON object.
+    pub fn from_slice(bytes: &'a [u8]) -> Option<ClaudeHook<'a>> {
+        serde_json::from_slice(bytes).ok()
+    }
+}
+
+/// Any JSON value, kept only if it is a string. A field of another type reads
+/// as absent, as `Value::as_str` would.
+struct Text<'a>(Option<Cow<'a, str>>);
+
+impl<'de> Deserialize<'de> for Text<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Text<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Text<'de>, E> {
+                Ok(Text(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Text<'de>, E> {
+                Ok(Text(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Text<'de>, E> {
+                Ok(Text(Some(Cow::Owned(v))))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Text<'de>, E> {
+                Ok(Text(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Text<'de>, E> {
+                Ok(Text(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Text<'de>, E> {
+                Ok(Text(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Text<'de>, E> {
+                Ok(Text(None))
+            }
+            fn visit_unit<E>(self) -> Result<Text<'de>, E> {
+                Ok(Text(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Text<'de>, A::Error> {
+                while a.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Text(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Text<'de>, A::Error> {
+                while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Text(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClaudeHook<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ClaudeHook<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a hook object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<ClaudeHook<'de>, A::Error> {
+                let mut h = ClaudeHook::default();
+                // A repeated key keeps its last value, like `serde_json::Value`.
+                while let Some(Text(key)) = a.next_key::<Text>()? {
+                    let slot = match key.as_deref() {
+                        Some("hook_event_name") => &mut h.hook_event_name,
+                        Some("session_id") => &mut h.session_id,
+                        Some("tool_name") => &mut h.tool_name,
+                        Some("notification_type") => &mut h.notification_type,
+                        Some("message") => &mut h.message,
+                        _ => {
+                            a.next_value::<IgnoredAny>()?;
+                            continue;
+                        }
+                    };
+                    *slot = a.next_value::<Text>()?.0;
+                }
+                Ok(h)
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
 /// Maps a Claude Code hook payload to a pet event. Returns `None` for hooks
 /// the pet does not react to, or payloads missing `hook_event_name`/`session_id`.
-pub fn map_claude_hook(hook: &Value, agent_pid: u32) -> Option<Event> {
-    let name = hook.get("hook_event_name")?.as_str()?;
-    let session = hook.get("session_id")?.as_str()?;
-    let tool = hook.get("tool_name").and_then(Value::as_str);
+pub fn map_claude_hook(hook: &ClaudeHook, agent_pid: u32) -> Option<Event> {
+    let name = hook.hook_event_name.as_deref()?;
+    let session = hook.session_id.as_deref()?;
+    let tool = hook.tool_name.as_deref();
 
     let event = match name {
         "UserPromptSubmit" | "PostToolUse" => EventKind::Thinking,
@@ -22,12 +126,14 @@ pub fn map_claude_hook(hook: &Value, agent_pid: u32) -> Option<Event> {
         "PostToolUseFailure" | "StopFailure" => EventKind::Error,
         "PreCompact" => EventKind::MemoryRead,
         "PermissionRequest" => EventKind::Attention,
-        "Notification" => match hook.get("notification_type").and_then(Value::as_str) {
-            Some("permission_prompt" | "elicitation_dialog" | "agent_needs_input") => EventKind::Attention,
+        "Notification" => match hook.notification_type.as_deref() {
+            Some(
+                "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input",
+            ) => EventKind::Attention,
             Some("idle_prompt") => EventKind::Waiting,
             Some(_) => return None,
             None => {
-                let msg = hook.get("message").and_then(Value::as_str)?.to_lowercase();
+                let msg = hook.message.as_deref()?.to_lowercase();
                 if msg.contains("permission") || msg.contains("needs your") {
                     EventKind::Attention
                 } else if msg.contains("waiting for your input") {
@@ -57,10 +163,15 @@ pub fn map_claude_hook(hook: &Value, agent_pid: u32) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn map(v: &Value) -> Option<Event> {
+        let bytes = v.to_string().into_bytes();
+        map_claude_hook(&ClaudeHook::from_slice(&bytes)?, 42)
+    }
 
     fn kind(v: Value) -> Option<EventKind> {
-        map_claude_hook(&v, 42).map(|e| e.event)
+        map(&v).map(|e| e.event)
     }
 
     fn h(name: &str) -> Value {
@@ -81,7 +192,7 @@ mod tests {
 
     #[test]
     fn fills_event_fields() {
-        let e = map_claude_hook(&pre("Bash"), 42).unwrap();
+        let e = map(&pre("Bash")).unwrap();
         assert_eq!(e.v, 1);
         assert_eq!(e.source, "claude-code");
         assert_eq!(e.session, "s1");
@@ -144,6 +255,11 @@ mod tests {
     }
 
     #[test]
+    fn maps_notification_elicitation_url_dialog_to_attention() {
+        assert_eq!(kind(notif(Some("elicitation_url_dialog"), "x")), Some(EventKind::Attention));
+    }
+
+    #[test]
     fn maps_notification_agent_needs_input() {
         assert_eq!(kind(notif(Some("agent_needs_input"), "x")), Some(EventKind::Attention));
     }
@@ -192,6 +308,26 @@ mod tests {
     #[test]
     fn maps_sessionend_to_session_end() {
         assert_eq!(kind(h("SessionEnd")), Some(EventKind::SessionEnd));
+    }
+
+    #[test]
+    fn hook_reads_only_string_fields_and_skips_the_rest() {
+        let raw = br#"{"tool_response":{"stdout":"x","n":[1,2,{"a":null}]},"hook_event_name":"PreToolUse",
+            "session_id":"s\u00e9","tool_name":7,"message":null,"notification_type":["x"]}"#;
+        let h = ClaudeHook::from_slice(raw).unwrap();
+        assert_eq!(h.hook_event_name.as_deref(), Some("PreToolUse"));
+        assert!(matches!(h.hook_event_name, Some(Cow::Borrowed(_))), "unescaped strings borrow");
+        assert_eq!(h.session_id.as_deref(), Some("s\u{e9}"));
+        assert_eq!((h.tool_name, h.message, h.notification_type), (None, None, None));
+    }
+
+    #[test]
+    fn hook_repeated_key_keeps_last_and_non_objects_fail() {
+        let h = ClaudeHook::from_slice(br#"{"session_id":"a","session_id":"b"}"#).unwrap();
+        assert_eq!(h.session_id.as_deref(), Some("b"));
+        assert_eq!(ClaudeHook::from_slice(b"[1]"), None);
+        assert_eq!(ClaudeHook::from_slice(b"\"x\""), None);
+        assert_eq!(ClaudeHook::from_slice(b"{} trailing"), None);
     }
 
     #[test]
