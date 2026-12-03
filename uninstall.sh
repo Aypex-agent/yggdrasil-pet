@@ -64,6 +64,10 @@ if [ -f "$GHOSTTY" ] && [ -f "$GHOSTTY.bak-yggdrasil" ] && grep -qx 'window-padd
     fi
 fi
 
+# Raven art.
+rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/yggdrasil-pet/art"
+rmdir "${XDG_DATA_HOME:-$HOME/.local/share}/yggdrasil-pet" 2>/dev/null || true
+
 # systemd unit.
 if [ "${YGG_SKIP_SYSTEMD:-}" != 1 ]; then
     systemctl --user disable --now yggd 2>/dev/null || true

@@ -75,9 +75,26 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 | `ease_ms` | `380` | Ease time toward a window's new position, matching Hyprland's default window animation (easeOutQuint, speed 3.79); 0 snaps. |
 | `stale_thinking_s` | `180` | Seconds without an event before thinking or memory reading shows as idle. |
 | `stale_tool_s` | `600` | Seconds without an event before a running tool shows as idle. |
+| `art_dir` | unset | Directory with the paper-doll art (see Art). Unset searches `$XDG_DATA_HOME/yggdrasil-pet/art`, then `~/.local/share/yggdrasil-pet/art`. |
 | `lanes` | `[]` | `[start, end]` monitor x-ranges of the bar's gaps that ravens may fly up through; empty means no flight into the bar. |
 
 See `config/config.example.toml`.
+
+## Art
+
+The ravens and branch can be drawn from PNG paper-doll art instead of the
+procedural shapes. `install.sh` copies `assets/art/` (when the repo has it) to
+`$XDG_DATA_HOME/yggdrasil-pet/art` (default `~/.local/share/yggdrasil-pet/art`),
+replacing the old copy; `uninstall.sh` removes it. `art_dir` in the config
+overrides the location. The set is a `parts.json` manifest plus PNGs; the format
+is in [docs/art-format.md](docs/art-format.md) and the pipeline that generates
+it is in `tools/art/README.md`.
+
+`yggd` loads the art once at start-up. The raven and the branch fall back to the
+procedural look independently: if the art is missing, or either half is invalid,
+one line is logged (`yggd: art <dir>: <reason>; using procedural <raven|branch>`)
+and that half is drawn procedurally. Deleting the art directory returns both to
+procedural.
 
 ## Debug and demo
 

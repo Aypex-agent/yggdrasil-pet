@@ -32,6 +32,14 @@ done
 mkdir -p "$CONF_DIR"
 [ -e "$CONF_DIR/config.toml" ] || cp "$ROOT/config/config.example.toml" "$CONF_DIR/config.toml"
 
+# 2b. Raven art (if the repo ships it), replacing any older copy.
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+if [ -d "$ROOT/assets/art" ]; then
+    rm -rf "$DATA_HOME/yggdrasil-pet/art"
+    mkdir -p "$DATA_HOME/yggdrasil-pet"
+    cp -r "$ROOT/assets/art" "$DATA_HOME/yggdrasil-pet/art"
+fi
+
 # 3. Agent-only padding: a Ghostty wrapper plus a per-user desktop entry that
 #    overrides the system one. The global Ghostty config is never touched.
 SYS_DESKTOP=/usr/share/applications/com.mitchellh.ghostty.desktop

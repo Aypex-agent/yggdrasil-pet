@@ -1,6 +1,7 @@
 //! yggd: draws a perch band over the focused agent terminal and listens for
 //! agent events.
 
+mod art;
 mod draw;
 mod ipc;
 mod perch;
@@ -216,9 +217,20 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| {
         // The perch window is hidden most of the time; keep the app alive regardless.
         std::mem::forget(app.hold());
+        let config = load_config();
+        // Tasks 4 and 5 build sprite skins from this; until then it only logs.
+        let _art = art::art_dir(&config).map(|dir| {
+            let (raven, branch) = art::load_art(&dir);
+            eprintln!(
+                "yggd: art {}: raven {}, branch {}",
+                dir.display(),
+                if raven.is_some() { "loaded" } else { "procedural" },
+                if branch.is_some() { "loaded" } else { "procedural" },
+            );
+            (raven, branch)
+        });
         let raven_skin: Rc<dyn RavenSkin> = Rc::new(ProceduralRaven);
         let perch = Perch::new(app, raven_skin.clone(), Rc::new(ProceduralBranch));
-        let config = load_config();
         perch.set_config(&config, debug);
         let store = SessionStore::new(
             Duration::from_secs(config.stale_thinking_s.into()),
