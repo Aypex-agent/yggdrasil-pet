@@ -1,0 +1,24 @@
+#!/bin/bash
+# Keep comfy-cli current as part of `omarchy update`.
+#
+# Why this hook exists: the AUR package python-comfy-cli has broken
+# dependencies (checked 2026-12-03), so comfy-cli is installed as a uv tool
+# (~/.local/share/uv/tools/comfy-cli, linked at ~/.local/bin/comfy). The
+# official Comfy Org Claude Code plugin comfy-local needs comfy-cli >= 1.14.
+# This hook keeps that tool inside `omarchy update`'s reach instead of
+# leaving a separate updater to remember.
+# Remove this hook if comfy-cli ever moves to a working AUR package.
+# Install with:
+#   omarchy hook install post-update ~/Work/yggdrasil-pet/tools/omarchy-hooks/60-comfy-cli-update
+
+set -u
+user_home=$(getent passwd "${SUDO_USER:-$USER}" | cut -d: -f6)
+uv=$(command -v uv || echo "$user_home/.local/share/mise/shims/uv")
+[[ -x $uv ]] || exit 0
+
+if [[ $EUID -eq 0 && -n ${SUDO_USER:-} ]]; then
+  sudo -u "$SUDO_USER" HOME="$user_home" "$uv" tool upgrade comfy-cli >/dev/null 2>&1 || true
+else
+  "$uv" tool upgrade comfy-cli >/dev/null 2>&1 || true
+fi
+exit 0
