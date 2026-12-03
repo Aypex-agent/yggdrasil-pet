@@ -7,6 +7,7 @@ from PIL import Image
 
 from ygg_art.assemble import assemble, find_feet
 
+FIX = Path(__file__).resolve().parent / "fixtures" / "palette_test.json"
 BODY = (76, 80, 94)  # plume_mid
 HI = (96, 102, 118)  # plume_hi
 
@@ -37,7 +38,7 @@ def make_parts(tmp_path):
 
 def run(tmp_path, **kw):
     out = tmp_path / "out"
-    doc = assemble(make_parts(tmp_path), 0.25, out, **kw)
+    doc = assemble(make_parts(tmp_path), 0.25, out, palette=FIX, **kw)
     return out, doc["raven"], {p["name"]: p for p in doc["raven"]["parts"]}
 
 
@@ -102,7 +103,7 @@ def test_far_wing_darkens_bright_to_dark_when_close(tmp_path):
     w[24:40, 8:12] = (3, 4, 8, 255)
     Image.fromarray(w, "RGBA").save(d / "wing_near.png")
     out = tmp_path / "o2"
-    doc = assemble(d, 0.25, out, feet=(32, 56))
+    doc = assemble(d, 0.25, out, feet=(32, 56), palette=FIX)
     far = next(q for q in doc["raven"]["parts"] if q["name"] == "wing_far")
     a = np.array(Image.open(out / far["file"]))
     cols = {tuple(int(v) for v in px) for px in a[a[..., 3] == 255][:, :3]}
@@ -130,8 +131,50 @@ def test_cli_assemble(tmp_path, capsys):
     from ygg_art.cli import main
     d = make_parts(tmp_path)
     out = tmp_path / "cli"
-    assert main(["assemble", "--parts", str(d), "--scale", "0.25", "--feet", "32,56", "--out", str(out)]) == 0
+    assert main(["assemble", "--parts", str(d), "--scale", "0.25", "--feet", "32,56", "--palette", str(FIX), "--out", str(out)]) == 0
     assert "feet" in capsys.readouterr().out
     assert json.loads((out / "parts.json").read_text())["raven"]["parts"][0]["name"] == "tail"
-    assert main(["assemble", "--parts", str(d), "--scale", "0.25", "--out", str(tmp_path / "c2")]) == 0
+    assert main(["assemble", "--parts", str(d), "--scale", "0.25", "--palette", str(FIX), "--out", str(tmp_path / "c2")]) == 0
     assert "31.5" in capsys.readouterr().out
+
+
+def beak_head(tmp_path):
+    """Head with an eye at source x 44..47 and a cyan beak highlight at x 52..57, plus a
+    cyan throat streak left of the eye at x 34..37 (scale 0.25 -> reduced x 8..9 / 13..14 / 8..9)."""
+    d = make_parts(tmp_path)
+    h = np.array(Image.open(d / "head.png"))
+    h[:] = 0
+    fill(h, 8, 28, 32, 60, HI)
+    fill(h, 12, 16, 44, 48, (255, 0, 64))      # eye
+    fill(h, 16, 20, 52, 58, (0, 184, 204))     # beak highlight, right of the eye
+    fill(h, 20, 24, 34, 38, (0, 184, 204))     # throat accent, left of the eye
+    Image.fromarray(h, "RGBA").save(d / "head.png")
+    return d
+
+
+def test_no_accent_mask_right_of_eye_on_head(tmp_path):
+    out = tmp_path / "o"
+    doc = assemble(beak_head(tmp_path), 0.25, out, feet=(32, 56), palette=FIX)["raven"]
+    head = next(p for p in doc["parts"] if p["name"] == "head")
+    eye = np.array(Image.open(out / head["eye_mask"]))[..., 3] == 255
+    acc = np.array(Image.open(out / head["accent_mask"]))[..., 3] == 255
+    ex = np.nonzero(eye)[1].max()
+    assert not acc[:, ex + 2:].any(), "beak accent must not glow"
+    assert acc[:, :ex].any(), "throat accent left of the eye is kept"
+    # Dropped pixels are plumage colours now, not a never-glowing cyan streak.
+    sprite = np.array(Image.open(out / head["file"]))
+    cyan = (sprite[..., :3] == (0, 184, 204)).all(-1) & (sprite[..., 3] == 255)
+    assert not (cyan & ~acc).any()
+    assert not (cyan[:, ex + 2:]).any()
+
+
+def test_head_without_eye_keeps_its_accents(tmp_path):
+    d = beak_head(tmp_path)
+    h = np.array(Image.open(d / "head.png"))
+    fill(h, 12, 16, 44, 48, HI)  # no eye
+    Image.fromarray(h, "RGBA").save(d / "head.png")
+    out = tmp_path / "o"
+    doc = assemble(d, 0.25, out, feet=(32, 56), palette=FIX)["raven"]
+    head = next(p for p in doc["parts"] if p["name"] == "head")
+    assert head["accent_mask"] is not None
+    assert (np.array(Image.open(out / head["accent_mask"]))[..., 3] == 255).sum() >= 2

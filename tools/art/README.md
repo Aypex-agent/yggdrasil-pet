@@ -32,13 +32,20 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
   or perch differ by more than 2 px between x=0 and x=width. Both are reported.
   The tip cut must be at least one middle tile wide (`TIP_END >= BASE_START -
   TIP_END`); this fails even with `--force`.
+- `palette --from IMG [IMG ...] --mask-key auto --n 14 --out palette.json`: derives
+  the shared palette from the art. RGBA inputs use alpha; RGB inputs are keyed
+  against the corner backdrop (`ygg_art/keying.py`, as `scripts/cut_by_seg.py`).
+  Deterministic (seeded) k-means in Lab over pixels not within 50 RGB of the
+  reserved `eye`/`accent`; entries `c00`..`c13` by luminance (`c00` aliased
+  `dark`), plus `eye` and `accent`, which are kept 120+ from every other entry
+  by pushing a too-close centre away (reported). Regenerate it after new art.
 - `assemble --parts DIR [--scale 0.0625] [--feet X,Y] --out DIR`: turns a raven's
   five full-canvas cuts (`head`, `wing_near`, `tail`, `legs`, `body`.png) into
   packable art: one shared box downscale (via `reduce`), crop to each part's
-  opaque box, `wing_far` (the near wing darkened to `dark`/`plume_mid`, offset
+  opaque box, `wing_far` (the near wing darkened to the two darkest non-reserved entries, offset
   -2,-1, no masks), integer origins and joint pivots from the overlap with the
   body (shoulder = front 30% of the wing overlap), z tail 0, wing_far 1, legs 2,
-  body 3, head 4, wing_near 5, `beak_tip` from the head's right-most pixel, and
+  body 3, head 4, wing_near 5, `beak_tip` from the head's right-most pixel, no accent mask right of the head's eye (the beak never glows), and
   `parts.json` (`{"raven": ...}`). `--feet` defaults to the mid of legs.png's
   bottom row (the control silhouette uses 512,900); the value used is printed.
 - `pack (--raven DIR | --huginn DIR [--muninn DIR] | --muninn DIR) (--branch DIR | --no-branch) --out assets/art`:

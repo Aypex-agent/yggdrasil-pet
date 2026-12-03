@@ -60,3 +60,23 @@ def label(mask: np.ndarray, eight: bool = True) -> tuple[np.ndarray, int]:
                         q.append(j)
     out[:] = np.array(lab, dtype=np.int32).reshape(h, w)
     return out, n
+
+
+RESERVED_NAMES = ("eye", "accent")
+
+
+def _lum(c) -> float:
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def plumage_by_luminance(pal: list) -> list[int]:
+    """Indices of the non-reserved entries, darkest first."""
+    return sorted((i for i, (n, _) in enumerate(pal) if n not in RESERVED_NAMES), key=lambda i: _lum(pal[i][1]))
+
+
+def dark_index(pal: list) -> int:
+    """The entry stray reserved-colour pixels fall back to: one named `dark`, else the darkest plumage."""
+    for i, (n, _) in enumerate(pal):
+        if n == "dark":
+            return i
+    return plumage_by_luminance(pal)[0]

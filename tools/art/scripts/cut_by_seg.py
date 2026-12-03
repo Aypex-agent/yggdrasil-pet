@@ -20,9 +20,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+from ygg_art.keying import key
+
 SEG = {"head": (220, 20, 30), "wing": (10, 160, 60), "tail": (10, 110, 210),
        "yellow": (250, 220, 30), "body": (250, 250, 250), "bg": (0, 0, 0)}
-KEY_DIST = 55          # RGB L1 distance from the backdrop that counts as bird
 BEAK_SPLIT_Y = 600     # yellow above this is beak (head), below is legs
 OVERLAP = {"head": 6, "tail": 6, "legs": 4, "body": 4}   # joint overlap, source px
 
@@ -32,11 +33,6 @@ def load(path, nearest=False):
     if im.size != (1024, 1024):
         im = im.resize((1024, 1024), Image.NEAREST if nearest else Image.LANCZOS)
     return np.asarray(im).astype(int)
-
-
-def key(img):
-    corners = np.array([img[4, 4], img[4, -5], img[-5, 4], img[-5, -5]]).mean(0)
-    return np.abs(img - corners).sum(-1) > KEY_DIST
 
 
 def fill_holes(mask):

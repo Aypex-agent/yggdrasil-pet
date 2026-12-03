@@ -1,0 +1,7 @@
+[
+  {"name": "dark",      "hex": "#030408"},
+  {"name": "plume_mid", "hex": "#4c505e"},
+  {"name": "plume_hi",  "hex": "#606676"},
+  {"name": "eye",       "hex": "#ff0040"},
+  {"name": "accent",    "hex": "#00b8cc"}
+]

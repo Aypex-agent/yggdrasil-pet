@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .common import label, load_palette, near_key
+from .common import dark_index, label, load_palette, near_key
 
 ALPHA_CUT = 128
 # Fraction of a downscaled pixel the reserved colour must cover to become a mask pixel.
@@ -69,7 +69,7 @@ def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image
     # eye and cyan accent, shown at rest). Elsewhere a blended pixel must not
     # fall back to a reserved colour: it goes dark.
     reserved = np.isin(idx, [names.index("eye"), names.index("accent")])
-    idx = np.where(reserved, names.index("dark"), idx)
+    idx = np.where(reserved, dark_index(pal), idx)
     idx = np.where(eye, names.index("eye"), idx)
     idx = np.where(accent, names.index("accent"), idx)
     out = np.zeros(small.shape, dtype=np.uint8)

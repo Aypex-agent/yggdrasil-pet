@@ -11,6 +11,7 @@ from .contact import contact
 from .control import control
 from .cutout import cutout
 from .pack import PackError, pack
+from .palette_from_art import derive_palette, write_palette
 from .reduce import reduce_dir
 
 
@@ -36,6 +37,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--palette", default=str(PALETTE))
     p.add_argument("in_dir")
     p.add_argument("out_dir")
+
+    p = sub.add_parser("palette", help="derive the shared palette from art (k-means in Lab)")
+    p.add_argument("--from", dest="sources", nargs="+", required=True, metavar="IMG",
+                   help="RGBA cuts (alpha) or RGB images (keyed against the corner backdrop)")
+    p.add_argument("--mask-key", choices=["auto"], default="auto")
+    p.add_argument("--n", type=int, default=14, help="plumage colours (eye and accent are added)")
+    p.add_argument("--out", required=True)
 
     p = sub.add_parser("assemble", help="reduce a raven's cut parts into packable sprites")
     p.add_argument("--parts", required=True, help="dir with head/wing_near/tail/legs/body.png")
@@ -71,6 +79,15 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "reduce":
             done = reduce_dir(a.in_dir, a.out_dir, a.scale, a.palette)
             print(f"reduced {len(done)} images to {a.out_dir}")
+        elif a.cmd == "palette":
+            notes: list[str] = []
+            pal = derive_palette(a.sources, a.n, notes=notes)
+            write_palette(pal, a.out)
+            for name, c in pal:
+                print(f"  {name} #{c[0]:02x}{c[1]:02x}{c[2]:02x}")
+            for note in notes:
+                print(f"  adjusted: {note}")
+            print(f"palette of {len(pal)} written to {a.out}")
         elif a.cmd == "assemble":
             feet = tuple(float(v) for v in a.feet.split(",")) if a.feet else None
             doc = assemble(a.parts, a.scale, a.out, feet=feet, palette=a.palette)["raven"]

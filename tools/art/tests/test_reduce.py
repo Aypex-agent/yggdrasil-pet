@@ -6,7 +6,7 @@ from PIL import Image
 
 from ygg_art.reduce import reduce_dir
 
-PAL = Path(__file__).resolve().parents[1] / "palette.json"
+PAL = Path(__file__).resolve().parent / "fixtures" / "palette_test.json"
 
 
 def pal_rgb():

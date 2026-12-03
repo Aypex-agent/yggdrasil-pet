@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .common import PALETTE, load_palette
+from .common import PALETTE, RESERVED_NAMES, load_palette, plumage_by_luminance
 from .reduce import ALPHA_CUT, reduce_image
 
 PARTS = ["head", "wing_near", "tail", "legs", "body"]
@@ -17,7 +17,6 @@ Z = {"tail": 0, "wing_far": 1, "legs": 2, "body": 3, "head": 4, "wing_near": 5}
 # The far wing sits behind and above-left of the near one, and is dimmer.
 FAR_OFFSET = (-2, -1)
 FAR_DARKEN = 0.6
-FAR_TONES = ("dark", "plume_mid")
 # Of the overlap with the body, the shoulder is its front-most share.
 SHOULDER_FRACTION = 0.3
 
@@ -64,14 +63,37 @@ def _joint(part: np.ndarray, body: np.ndarray, front: bool, name: str) -> tuple[
 
 
 def _darken(sprite: Image.Image, pal: list) -> Image.Image:
-    tones = {n: c for n, c in pal}
-    tones = [tones[n] for n in FAR_TONES]
+    # The two darkest non-reserved entries.
+    tones = [pal[i][1] for i in plumage_by_luminance(pal)[:2]]
     lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]  # noqa: E731
     a = np.array(sprite)
     for y, x in zip(*np.nonzero(a[..., 3])):
         want = lum(a[y, x, :3]) * FAR_DARKEN
         a[y, x, :3] = min(tones, key=lambda t: abs(lum(t) - want))
     return Image.fromarray(a, "RGBA")
+
+
+def drop_beak_accent(sprite: Image.Image, eye: Image.Image, accent: Image.Image, src: Image.Image,
+                     pal: list) -> tuple[Image.Image, Image.Image]:
+    """The beak is right of the eye in the side views, and must not glow: drop accent-mask
+    pixels beyond the eye's right edge + 1, and give those sprite pixels the nearest
+    non-reserved entry to the part's own (box-downscaled) colour there. A head with no eye
+    keeps its accents."""
+    e = np.array(eye)[..., 3] == 255
+    a = np.array(accent)
+    if not e.any():
+        return sprite, accent
+    drop = (a[..., 3] == 255) & (np.arange(a.shape[1])[None, :] > np.nonzero(e)[1].max() + 1)
+    if not drop.any():
+        return sprite, accent
+    a[drop] = 0
+    small = np.array(src.convert("RGBA").resize(sprite.size, Image.BOX))[..., :3].astype(np.int32)
+    ok = [i for i, (n, _) in enumerate(pal) if n not in RESERVED_NAMES]
+    cols = np.array([pal[i][1] for i in ok], dtype=np.int32)
+    s = np.array(sprite)
+    near = ((small[drop][:, None] - cols[None]) ** 2).sum(2).argmin(1)
+    s[drop, :3] = cols[near]
+    return Image.fromarray(s, "RGBA"), Image.fromarray(a, "RGBA")
 
 
 def _crop_box(sprite: Image.Image) -> tuple[int, int, int, int]:
@@ -108,6 +130,8 @@ def assemble(parts_dir: str | Path, scale: float, out_dir: str | Path, *,
     sprites: dict[str, Image.Image] = {}
     for n in PARTS:
         sprite, eye, accent = reduce_image(imgs[n], scale, pal)
+        if n == "head":
+            sprite, accent = drop_beak_accent(sprite, eye, accent, imgs[n], pal)
         l, t, r, b = _crop_box(sprite)
         sprite = sprite.crop((l, t, r, b))
         entry = {"name": n, "file": f"{n}.png", "origin": [l - fgx, t - fgy], "z": Z[n]}
