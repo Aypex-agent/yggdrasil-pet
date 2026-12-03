@@ -32,8 +32,8 @@ const QUIRK_EVERY: (f64, f64) = (6.0, 14.0);
 const QUIRK_SECS: f64 = 0.9;
 const BREATH_HZ: f64 = 0.25;
 const BREATH_AMP: f64 = 0.025;
-/// Feet rest on the branch top.
-const HOME_Y: f64 = branch::TOP + 2.0;
+/// Feet rest this far below the branch top.
+const FEET_DROP: f64 = 2.0;
 /// Tallest the silhouette gets, so a headroom flight keeps its head in the band.
 const HEIGHT_PX: f64 = 31.0;
 
@@ -75,6 +75,8 @@ pub struct Raven {
     beat_t: f64,
     clock: f64,
     home_x: f64,
+    /// Where the feet rest: on the branch, which sits at the band's bottom.
+    home_y: f64,
     dir: f64,
     glow: f64,
     jitter: f64,
@@ -92,22 +94,25 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 
 impl Raven {
     pub fn new(who: Actor) -> Raven {
+        // Until the first update says how tall the band is, assume the default.
+        let home_y = branch::top(ygg_core::config::Config::default().pad as f64) + FEET_DROP;
         let mut r = Raven {
             who,
             x: 0.0,
-            y: HOME_Y,
+            y: home_y,
             facing: if who == Actor::Muninn { -1 } else { 1 },
             mode: RavenMode::Perch,
             pending: None,
             beat_t: 0.0,
             clock: if who == Actor::Muninn { 1.7 } else { 0.0 },
             home_x: 0.0,
+            home_y,
             dir: 1.0,
             glow: 0.0,
             jitter: 0.0,
             fly_t: 0.0,
             fly_in: 4.0,
-            fly_min_y: HOME_Y,
+            fly_min_y: home_y,
             quirk_in: 8.0,
             quirk_t: -1.0,
             rng: if who == Actor::Muninn { 0x9E37_79B9_7F4A_7C15 } else { 0xD1B5_4A32_D192_ED03 },
@@ -149,10 +154,10 @@ impl Raven {
     /// Advance the beat clock and apply a pending mode switch.
     pub fn step(&mut self, dt: f64) {
         self.beat_t += dt;
-        if let Some(m) = self.pending {
-            if self.mode == RavenMode::Perch || self.beat_t >= BEAT {
-                self.enter(m);
-            }
+        if let Some(m) = self.pending
+            && (self.mode == RavenMode::Perch || self.beat_t >= BEAT)
+        {
+            self.enter(m);
         }
         if self.beat_t >= BEAT {
             self.beat_t %= BEAT;
@@ -184,7 +189,7 @@ impl Raven {
 
     fn move_for_mode(&mut self, dt: f64, s: &SceneState) {
         let w = s.band.w as f64;
-        let mut target_y = HOME_Y;
+        let mut target_y = self.home_y;
         match self.mode {
             RavenMode::Pace => {
                 self.x += self.dir * 55.0 * dt;
@@ -205,16 +210,16 @@ impl Raven {
                     self.mode = RavenMode::Fly;
                     let lanes = Self::may_enter_bar(self.x, &s.lanes);
                     let up = if lanes { (32.0 - s.band.y as f64).max(-30.0) } else { HEIGHT_PX + 1.0 };
-                    self.fly_min_y = up.min(HOME_Y);
+                    self.fly_min_y = up.min(self.home_y);
                 }
             }
             RavenMode::Fly => {
                 self.fly_t += dt;
                 let u = (self.fly_t / FLY_SECS).min(1.0);
-                self.y = lerp(HOME_Y, self.fly_min_y, (u * std::f64::consts::PI).sin());
+                self.y = lerp(self.home_y, self.fly_min_y, (u * std::f64::consts::PI).sin());
                 if self.fly_t >= FLY_SECS {
                     self.enter(RavenMode::Hop);
-                    self.y = HOME_Y;
+                    self.y = self.home_y;
                 }
                 return;
             }
@@ -247,8 +252,11 @@ impl SceneActor for Raven {
         self.clock += dt;
         let w = s.band.w as f64;
         self.home_x = self.home_for(w);
+        self.home_y = branch::top(s.band.h as f64) + FEET_DROP;
         if self.x == 0.0 {
+            // First frame: start on the perch.
             self.x = self.home_x;
+            self.y = self.home_y;
         }
         let lead = s.view.lead.unwrap_or_else(|| default_lead(s.view.state));
         let (lead_m, other_m) = raven_mode_for_state(s.view.state, s.focused_on_attention);
@@ -428,6 +436,27 @@ mod tests {
         let lanes = crate::draw::lanes_to_surface(&[(600, 700)], 500);
         assert!(Raven::may_enter_bar(150.0, &lanes));
         assert!(!Raven::may_enter_bar(50.0, &lanes));
+    }
+
+    fn scene(state: EventKind, band_h: i32) -> SceneState {
+        SceneState {
+            view: ygg_core::session::PerchView { state, lead: None, since: std::time::Instant::now() },
+            band: ygg_core::geometry::Rect { x: 0, y: 35, w: 900, h: band_h },
+            lanes: Vec::new(),
+            t: 0.0,
+            focused_on_attention: false,
+        }
+    }
+
+    #[test]
+    fn raven_rests_on_the_branch_for_any_pad() {
+        for (pad, feet) in [(96, 58.0), (120, 82.0)] {
+            let mut r = Raven::new(Actor::Huginn);
+            for _ in 0..60 {
+                r.update(1.0 / 30.0, &scene(EventKind::Idle, pad));
+            }
+            assert!((r.y - feet).abs() < 0.01, "pad {pad}: feet at {}", r.y);
+        }
     }
 
     #[test]

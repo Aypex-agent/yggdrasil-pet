@@ -8,9 +8,14 @@ use ygg_core::protocol::{Actor, EventKind};
 use super::shapes::{chamfer_poly, chamfer_rect, set_rgb};
 use super::{SceneActor, SceneState};
 
-/// Band-relative layout.
-pub const TOP: f64 = 56.0;
+/// The branch is the bottom `HEIGHT` px of the band; the rest is headroom.
 pub const HEIGHT: f64 = 40.0;
+
+/// Y of the branch top in a band `band_h` px tall.
+pub fn top(band_h: f64) -> f64 {
+    (band_h - HEIGHT).max(0.0)
+}
+
 const SWEEP_SECS: f64 = 0.8;
 const FLICKER_SECS: f64 = 0.6;
 const PULSE_SPEED: f64 = 260.0;
@@ -36,6 +41,8 @@ pub fn flicker_on(t: f64) -> bool {
 
 pub struct Branch {
     w: f64,
+    /// Y of the branch top: the band is `top + HEIGHT` tall.
+    top: f64,
     state: EventKind,
     lead: Actor,
     t: f64,
@@ -43,11 +50,11 @@ pub struct Branch {
 
 impl Branch {
     pub fn new() -> Branch {
-        Branch { w: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
+        Branch { w: 0.0, top: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
     }
 
     /// Quantized look of the branch: state effects at whole-pixel steps.
-    pub fn pose_key(&self) -> [i32; 4] {
+    pub fn pose_key(&self) -> [i32; 5] {
         let w = self.w as i32;
         let fx = match self.state {
             EventKind::ToolExec => (0..PULSES).map(|k| pulse_pos(self.t, self.w, k).round() as i32).sum(),
@@ -55,7 +62,7 @@ impl Branch {
             EventKind::Error if self.t < FLICKER_SECS => 1 + flicker_on(self.t) as i32,
             _ => 0,
         };
-        [w, self.state as i32, self.lead as i32, fx]
+        [w, self.top as i32, self.state as i32, self.lead as i32, fx]
     }
 
     fn body(&self, cr: &Context, pal: &Palette) {
@@ -64,14 +71,14 @@ impl Branch {
         chamfer_poly(
             cr,
             &[
-                (0.0, TOP + 8.0),
-                (10.0, TOP),
-                (w - 10.0, TOP),
-                (w, TOP + 8.0),
-                (w, TOP + HEIGHT - 10.0),
-                (w - 14.0, TOP + HEIGHT),
-                (14.0, TOP + HEIGHT),
-                (0.0, TOP + HEIGHT - 10.0),
+                (0.0, self.top + 8.0),
+                (10.0, self.top),
+                (w - 10.0, self.top),
+                (w, self.top + 8.0),
+                (w, self.top + HEIGHT - 10.0),
+                (w - 14.0, self.top + HEIGHT),
+                (14.0, self.top + HEIGHT),
+                (0.0, self.top + HEIGHT - 10.0),
             ],
         );
         let _ = cr.fill();
@@ -81,7 +88,7 @@ impl Branch {
         let mut n = 0u32;
         while x < w - 40.0 {
             let len = 28.0 + (n * 17 % 40) as f64;
-            let y = TOP + 5.0 + (n * 7 % 3) as f64 * 3.0;
+            let y = self.top + 5.0 + (n * 7 % 3) as f64 * 3.0;
             chamfer_rect(cr, x, y, len, 5.0, 2.0);
             let _ = cr.fill();
             x += len + 36.0 + (n * 13 % 30) as f64;
@@ -92,7 +99,7 @@ impl Branch {
     /// Circuit veins: two rails with right-angle steps and diamond nodes.
     fn vein_path(&self, cr: &Context) {
         let w = self.w;
-        for (y0, dy) in [(TOP + 20.0, 6.0), (TOP + 32.0, -6.0)] {
+        for (y0, dy) in [(self.top + 20.0, 6.0), (self.top + 32.0, -6.0)] {
             let mut x = 0.0;
             let mut up = false;
             cr.move_to(0.0, y0);
@@ -113,7 +120,7 @@ impl Branch {
     fn nodes(&self, cr: &Context) {
         let mut x = VEIN_STEP;
         while x < self.w {
-            for y in [TOP + 20.0, TOP + 32.0] {
+            for y in [self.top + 20.0, self.top + 32.0] {
                 chamfer_poly(cr, &[(x, y - 3.0), (x + 3.0, y), (x, y + 3.0), (x - 3.0, y)]);
             }
             x += VEIN_STEP;
@@ -125,7 +132,7 @@ impl Branch {
         cr.set_line_width(1.5);
         let mut x = 50.0;
         let mut n = 0usize;
-        let y = TOP + 26.0;
+        let y = self.top + 26.0;
         while x < self.w - 30.0 {
             rune(cr, x, y, n);
             let _ = cr.stroke();
@@ -154,6 +161,7 @@ fn rune(cr: &Context, x: f64, y: f64, n: usize) {
 impl SceneActor for Branch {
     fn update(&mut self, _dt: f64, s: &SceneState) {
         self.w = s.band.w as f64;
+        self.top = top(s.band.h as f64);
         self.state = s.view.state;
         self.lead = s.view.lead.unwrap_or(Actor::Huginn);
         self.t = s.t;
@@ -187,7 +195,7 @@ impl SceneActor for Branch {
                 let px = pulse_pos(self.t, self.w, k);
                 for (half, alpha) in [(30.0, 0.35), (18.0, 0.7), (7.0, 1.0)] {
                     cr.save().ok();
-                    cr.rectangle(px - half, TOP, half * 2.0, HEIGHT);
+                    cr.rectangle(px - half, self.top, half * 2.0, HEIGHT);
                     cr.clip();
                     set_rgb(cr, pal.vein_active, alpha);
                     self.vein_path(cr);
@@ -204,15 +212,15 @@ impl SceneActor for Branch {
             chamfer_poly(
                 cr,
                 &[
-                    (front - 90.0 + skew, TOP),
-                    (front + skew, TOP),
-                    (front, TOP + HEIGHT),
-                    (front - 90.0, TOP + HEIGHT),
+                    (front - 90.0 + skew, self.top),
+                    (front + skew, self.top),
+                    (front, self.top + HEIGHT),
+                    (front - 90.0, self.top + HEIGHT),
                 ],
             );
             let _ = cr.fill();
             cr.save().ok();
-            cr.rectangle(front - 90.0, TOP, 90.0, HEIGHT);
+            cr.rectangle(front - 90.0, self.top, 90.0, HEIGHT);
             cr.clip();
             set_rgb(cr, pal.sweep, 1.0);
             self.vein_path(cr);
@@ -234,6 +242,13 @@ impl SceneActor for Branch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_is_the_bottom_40px_of_the_band() {
+        assert_eq!(top(96.0), 56.0);
+        assert_eq!(top(120.0), 80.0);
+        assert_eq!(top(30.0), 0.0, "a band shorter than the branch keeps it inside");
+    }
 
     #[test]
     fn error_flickers_three_times_in_point_six() {

@@ -48,10 +48,10 @@ pub fn listen(path: &Path, tx: async_channel::Sender<Event>) -> io::Result<()> {
                     return;
                 }
             };
-            if let Ok(ev) = parse_datagram(&buf[..n]) {
-                if tx.send_blocking(ev).is_err() {
-                    return;
-                }
+            if let Ok(ev) = parse_datagram(&buf[..n])
+                && tx.send_blocking(ev).is_err()
+            {
+                return;
             }
         }
     });

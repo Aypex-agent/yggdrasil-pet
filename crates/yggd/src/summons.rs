@@ -136,10 +136,10 @@ fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<F
         let y = h + HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise;
         out.push(Frame { mode: RavenMode::Peek, x, y, face: facing(corner), tilt });
     }
-    if kind == CueKind::Summons && t >= FLY_START {
-        if let Some((x, y)) = flyby_raw(t - FLY_START, corner, w, h) {
-            out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0 });
-        }
+    if kind == CueKind::Summons && t >= FLY_START
+        && let Some((x, y)) = flyby_raw(t - FLY_START, corner, w, h)
+    {
+        out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0 });
     }
     out
 }

@@ -14,10 +14,7 @@ use ygg_core::palette::{Palette, Rgb};
 use ygg_core::protocol::{Actor, EventKind};
 use ygg_core::session::PerchView;
 
-use crate::draw::{Scene, SceneState, lanes_to_surface};
-
-/// Height of the branch strip at the bottom of the band, and the headroom above it.
-const BAND_H: i32 = 96;
+use crate::draw::{Scene, SceneState, branch, lanes_to_surface};
 
 /// A position the surface can ease toward: margins and size, plus where the
 /// band starts inside the surface.
@@ -84,6 +81,8 @@ struct Inner {
     monitor: Option<String>,
     // drawing state
     debug: bool,
+    /// Band height (`config.pad`): headroom above, the branch at the bottom.
+    pad: i32,
     lanes: Vec<(i32, i32)>,
     palette: Palette,
     view: Option<PerchView>,
@@ -190,6 +189,7 @@ impl Perch {
             ease_ms: Config::default().ease_ms,
             monitor: None,
             debug: false,
+            pad: Config::default().pad,
             lanes: Vec::new(),
             palette: Palette::fallback_cybr(),
             view: None,
@@ -211,6 +211,7 @@ impl Perch {
         let mut i = self.inner.borrow_mut();
         i.ease_ms = cfg.ease_ms;
         i.lanes = cfg.lanes.clone();
+        i.pad = cfg.pad;
         i.fps_active = cfg.fps_active;
         i.fps_idle = cfg.fps_idle;
         i.debug = debug;
@@ -319,7 +320,7 @@ impl Perch {
             let state = SceneState {
                 focused_on_attention: view.state == EventKind::Attention,
                 t: i.changed_at.elapsed().as_secs_f64(),
-                band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: BAND_H },
+                band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: i.pad },
                 lanes: lanes_to_surface(&i.lanes, g.rect.x),
                 view,
             };
@@ -400,15 +401,14 @@ fn draw(i: &Inner, cr: &gtk::cairo::Context, w: i32, h: i32) {
     cr.translate(0.0, band_y as f64);
     i.scene.draw(cr, p);
     cr.restore().ok();
-    let top = (band_y + 56) as f64;
     if !i.debug {
         return;
     }
-    // Flight lanes over the headroom above the band (empty config = whole width).
+    let top = band_y as f64 + branch::top(i.pad as f64);
+    // Flight lanes: the bar gaps above the band the ravens may fly up through.
+    // None configured means no flight into the bar, so nothing is drawn.
     rgb(cr, p.huginn_active, 0.18);
-    let lanes: Vec<(i32, i32)> =
-        if i.lanes.is_empty() { vec![(0, w)] } else { lanes_to_surface(&i.lanes, g.rect.x) };
-    for (a, b) in lanes {
+    for (a, b) in lanes_to_surface(&i.lanes, g.rect.x) {
         cr.rectangle(a as f64, 0.0, (b - a).max(0) as f64, band_y as f64);
         let _ = cr.fill();
     }

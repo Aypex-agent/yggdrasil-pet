@@ -113,26 +113,26 @@ fn poller(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Receiver<()>) {
         }
         if poked || first {
             first = false;
-            if let Some(c) = request("j/clients").ok().and_then(|s| parse_clients(&s).ok()) {
-                if tx.send_blocking(TrackerUpdate::Clients(c)).is_err() {
-                    return;
-                }
+            if let Some(c) = request("j/clients").ok().and_then(|s| parse_clients(&s).ok())
+                && tx.send_blocking(TrackerUpdate::Clients(c)).is_err()
+            {
+                return;
             }
-            if let Some(m) = request("j/monitors").ok().and_then(|s| parse_monitors(&s).ok()) {
-                if tx.send_blocking(TrackerUpdate::Monitors(m)).is_err() {
-                    return;
-                }
+            if let Some(m) = request("j/monitors").ok().and_then(|s| parse_monitors(&s).ok())
+                && tx.send_blocking(TrackerUpdate::Monitors(m)).is_err()
+            {
+                return;
             }
         }
-        if poked || in_burst || target_focused {
-            if let Ok(s) = request("j/activewindow") {
-                let active = parse_active_window(&s);
-                target_focused = active.as_ref().is_some_and(is_target);
-                if last_active.as_ref() != Some(&active) {
-                    last_active = Some(active.clone());
-                    if tx.send_blocking(TrackerUpdate::Active(active)).is_err() {
-                        return;
-                    }
+        if (poked || in_burst || target_focused)
+            && let Ok(s) = request("j/activewindow")
+        {
+            let active = parse_active_window(&s);
+            target_focused = active.as_ref().is_some_and(is_target);
+            if last_active.as_ref() != Some(&active) {
+                last_active = Some(active.clone());
+                if tx.send_blocking(TrackerUpdate::Active(active)).is_err() {
+                    return;
                 }
             }
         }
