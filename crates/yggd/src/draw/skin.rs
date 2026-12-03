@@ -44,3 +44,32 @@ pub trait RavenSkin {
     fn draw(&self, cr: &Context, pal: &Palette, pose: &RavenPose);
     fn metrics(&self) -> RavenMetrics;
 }
+
+/// A way of drawing the branch body. The cyber layer (veins, runes, effects)
+/// is not part of the skin: it rides along the skin's centreline.
+pub trait BranchSkin {
+    /// Paint the branch body for a band `w` wide; the branch spans top..top+height.
+    fn body(&self, cr: &Context, pal: &Palette, w: f64, top: f64, height: f64);
+    /// Centreline, left to right, covering x = 0..=w (band coordinates).
+    fn centreline(&self, w: f64, top: f64, height: f64) -> Vec<(f64, f64)>;
+    /// The branch's upper edge, left to right, covering 0..=w: where feet rest.
+    fn perch_line(&self, w: f64, top: f64, height: f64) -> Vec<(f64, f64)>;
+}
+
+/// Y of a left-to-right polyline at `x`: linear between points, clamped to the
+/// first and last y outside them. An empty line is 0.
+pub fn y_at(line: &[(f64, f64)], x: f64) -> f64 {
+    let (Some(first), Some(last)) = (line.first(), line.last()) else {
+        return 0.0;
+    };
+    if x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    let i = line.partition_point(|p| p.0 <= x);
+    let (a, b) = (line[i - 1], line[i]);
+    let span = b.0 - a.0;
+    if span <= 0.0 { b.1 } else { a.1 + (b.1 - a.1) * (x - a.0) / span }
+}

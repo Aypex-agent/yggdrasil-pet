@@ -23,6 +23,7 @@ use ygg_core::protocol::{Actor, Event, EventKind};
 use ygg_core::geometry::Rect;
 use ygg_core::session::{PerchView, SessionStore, WindowRef};
 
+use draw::procedural_branch::ProceduralBranch;
 use draw::procedural_raven::ProceduralRaven;
 use draw::skin::RavenSkin;
 use perch::Perch;
@@ -216,7 +217,7 @@ fn main() -> glib::ExitCode {
         // The perch window is hidden most of the time; keep the app alive regardless.
         std::mem::forget(app.hold());
         let raven_skin: Rc<dyn RavenSkin> = Rc::new(ProceduralRaven);
-        let perch = Perch::new(app, raven_skin.clone());
+        let perch = Perch::new(app, raven_skin.clone(), Rc::new(ProceduralBranch));
         let config = load_config();
         perch.set_config(&config, debug);
         let store = SessionStore::new(

@@ -1,6 +1,7 @@
 //! Procedural actors: the branch and the two ravens.
 
 pub mod branch;
+pub mod procedural_branch;
 pub mod procedural_raven;
 pub mod raven;
 pub mod shapes;
@@ -16,7 +17,7 @@ use std::rc::Rc;
 
 use branch::Branch;
 use raven::Raven;
-use skin::RavenSkin;
+use skin::{BranchSkin, RavenSkin};
 
 /// What an actor sees each frame. `band` is in surface coordinates; actors
 /// draw in band coordinates (origin at the band's top-left).
@@ -28,6 +29,9 @@ pub struct SceneState {
     /// Seconds since the renderer last saw the state or lead change.
     pub t: f64,
     pub focused_on_attention: bool,
+    /// The branch's upper edge, left to right: where feet rest. `Scene`
+    /// fills it from the branch before the ravens update.
+    pub perch: Rc<[(f64, f64)]>,
 }
 
 /// One drawable, animated thing. Final art can replace the procedural actors
@@ -56,17 +60,19 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(raven_skin: Rc<dyn RavenSkin>) -> Scene {
+    pub fn new(raven_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Scene {
         Scene {
-            branch: Branch::new(),
+            branch: Branch::new(branch_skin),
             ravens: [Raven::new(Actor::Huginn, raven_skin.clone()), Raven::new(Actor::Muninn, raven_skin)],
         }
     }
 
     pub fn update(&mut self, dt: f64, s: &SceneState) {
         self.branch.update(dt, s);
+        let mut s = s.clone();
+        s.perch = self.branch.perch_line();
         for r in &mut self.ravens {
-            r.update(dt, s);
+            r.update(dt, &s);
         }
     }
 
@@ -108,6 +114,7 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use procedural_branch::ProceduralBranch;
     use procedural_raven::ProceduralRaven;
     use std::time::Instant;
     use ygg_core::protocol::EventKind;
@@ -119,6 +126,7 @@ mod tests {
             lanes: Vec::new(),
             t,
             focused_on_attention: false,
+            perch: Rc::from([]),
         }
     }
 
@@ -126,7 +134,7 @@ mod tests {
 
     #[test]
     fn scene_sleeps_only_when_nothing_moves() {
-        let mut s = Scene::new(Rc::new(ProceduralRaven));
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         for n in 0..90 {
             s.update(FRAME, &state(EventKind::Idle, n as f64 * FRAME));
         }
@@ -134,7 +142,7 @@ mod tests {
         assert!(!s.is_animating());
         assert!(s.next_change().is_some_and(|d| d > 0.0));
         for k in [EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec] {
-            let mut s = Scene::new(Rc::new(ProceduralRaven));
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
             for n in 0..30 {
                 s.update(FRAME, &state(k, n as f64 * FRAME));
                 assert_eq!(s.next_change(), None, "{k:?} frame {n}");
@@ -146,7 +154,7 @@ mod tests {
     /// the scene allows it. Returns, for every component of every actor's pose
     /// key (branch, then each raven), each distinct value and when it appeared.
     fn timeline(kind: EventKind, secs: f64, sleep: bool) -> Vec<Vec<(f64, i32)>> {
-        let mut s = Scene::new(Rc::new(ProceduralRaven));
+        let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
         let mut t = 0.0;
         let mut out: Vec<Vec<(f64, i32)>> = Vec::new();
         s.update(0.0, &state(kind, t));

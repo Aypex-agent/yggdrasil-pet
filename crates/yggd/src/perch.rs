@@ -14,7 +14,7 @@ use ygg_core::palette::{Palette, Rgb};
 use ygg_core::protocol::{Actor, EventKind};
 use ygg_core::session::PerchView;
 
-use crate::draw::skin::RavenSkin;
+use crate::draw::skin::{BranchSkin, RavenSkin};
 use crate::draw::{Scene, SceneState, branch, lanes_to_surface};
 
 /// A position the surface can ease toward: margins and size, plus where the
@@ -196,7 +196,7 @@ pub(crate) fn overlay_window(
 }
 
 impl Perch {
-    pub fn new(app: &gtk::Application, raven_skin: Rc<dyn RavenSkin>) -> Perch {
+    pub fn new(app: &gtk::Application, raven_skin: Rc<dyn RavenSkin>, branch_skin: Rc<dyn BranchSkin>) -> Perch {
         // Top, not Overlay: notification toasts live on Overlay and must draw
         // over the branch. The perch hides for fullscreen windows anyway.
         let window = overlay_window(app, "yggdrasil-perch", "yggd-perch", Layer::Top);
@@ -221,7 +221,7 @@ impl Perch {
             palette: Palette::fallback_cybr(),
             view: None,
             focus: String::new(),
-            scene: Scene::new(raven_skin),
+            scene: Scene::new(raven_skin, branch_skin),
             fps_active: Config::default().fps_active,
             fps_idle: Config::default().fps_idle,
             changed_at: Instant::now(),
@@ -420,6 +420,7 @@ impl Perch {
             band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: i.pad },
             lanes: lanes_to_surface(&i.lanes, g.rect.x),
             view,
+            perch: Rc::from([]),
         };
         i.scene.update(dt, &state);
         // Repaint only when the drawn pose really changed.

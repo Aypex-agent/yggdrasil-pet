@@ -8,6 +8,7 @@ use ygg_core::palette::Palette;
 use ygg_core::protocol::{Actor, EventKind};
 
 use super::branch::{self, pulse_x};
+use super::skin::y_at;
 use super::shapes::lerp;
 use super::skin::{RavenMetrics, RavenPose, RavenSkin};
 use super::{SceneActor, SceneState};
@@ -258,7 +259,7 @@ impl SceneActor for Raven {
         self.clock += dt;
         let w = s.band.w as f64;
         self.home_x = self.home_for(w);
-        self.home_y = branch::top(s.band.h as f64) + FEET_DROP;
+        self.home_y = y_at(&s.perch, self.home_x) + FEET_DROP;
         if self.x == 0.0 {
             // First frame: start on the perch.
             self.x = self.home_x;
@@ -544,7 +545,21 @@ mod tests {
             lanes: Vec::new(),
             t: 0.0,
             focused_on_attention: false,
+            perch: Rc::from([(0.0, super::branch::top(band_h as f64)), (900.0, super::branch::top(band_h as f64))]),
         }
+    }
+
+    #[test]
+    fn ravens_rest_on_a_sloped_perch_line() {
+        let mut r = raven();
+        let mut st = scene(EventKind::Idle, 96);
+        st.perch = Rc::from([(0.0, 40.0), (900.0, 60.0)]);
+        for _ in 0..90 {
+            r.update(1.0 / 30.0, &st);
+        }
+        // Huginn perches at 0.3 w = 270, where the line is at 40 + 20 * 0.3.
+        assert!((r.x - 270.0).abs() < 0.5, "x {}", r.x);
+        assert!((r.y - (46.0 + FEET_DROP)).abs() < 0.01, "feet at {}", r.y);
     }
 
     #[test]

@@ -1,11 +1,15 @@
 //! The cyber-Yggdrasil branch: bark body, circuit veins, runes, and the
 //! per-state vein effects (pulses, sweep, error flicker).
 
-use gtk4::cairo::Context;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4::cairo::{Context, Format, ImageSurface};
 use ygg_core::palette::{Palette, Rgb};
 use ygg_core::protocol::{Actor, EventKind};
 
-use super::shapes::{chamfer_poly, chamfer_rect, set_rgb};
+use super::shapes::{chamfer_poly, set_rgb};
+use super::skin::{BranchSkin, y_at};
 use super::{SceneActor, SceneState};
 
 /// Height of the branch in a band `band_h` px tall: its bottom half. The
@@ -42,7 +46,17 @@ pub fn flicker_on(t: f64) -> bool {
     t < FLICKER_SECS && ((t / 0.1) as u32).is_multiple_of(2)
 }
 
+/// The painted body and what it was painted for.
+struct BodyCache {
+    key: (f64, f64, f64, Palette),
+    surface: ImageSurface,
+}
+
 pub struct Branch {
+    skin: Rc<dyn BranchSkin>,
+    centre: Vec<(f64, f64)>,
+    perch: Rc<[(f64, f64)]>,
+    cache: RefCell<Option<BodyCache>>,
     w: f64,
     /// Y of the branch top and its height: the band is `top + height` tall.
     top: f64,
@@ -53,8 +67,24 @@ pub struct Branch {
 }
 
 impl Branch {
-    pub fn new() -> Branch {
-        Branch { w: 0.0, top: 0.0, height: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
+    pub fn new(skin: Rc<dyn BranchSkin>) -> Branch {
+        Branch {
+            skin,
+            centre: Vec::new(),
+            perch: Rc::from([]),
+            cache: RefCell::new(None),
+            w: 0.0,
+            top: 0.0,
+            height: 0.0,
+            state: EventKind::Idle,
+            lead: Actor::Huginn,
+            t: 0.0,
+        }
+    }
+
+    /// The upper edge feet rest on, as of the last update.
+    pub fn perch_line(&self) -> Rc<[(f64, f64)]> {
+        self.perch.clone()
     }
 
     /// Quantized look of the branch: state effects at whole-pixel steps.
@@ -69,54 +99,13 @@ impl Branch {
         [w, self.top as i32, self.height as i32, self.state as i32, self.lead as i32, fx]
     }
 
-    fn body(&self, cr: &Context, pal: &Palette) {
-        let w = self.w;
-        set_rgb(cr, pal.branch_body, 1.0);
-        chamfer_poly(
-            cr,
-            &[
-                (0.0, self.top + 8.0),
-                (10.0, self.top),
-                (w - 10.0, self.top),
-                (w, self.top + 8.0),
-                (w, self.top + self.height - 10.0),
-                (w - 14.0, self.top + self.height),
-                (14.0, self.top + self.height),
-                (0.0, self.top + self.height - 10.0),
-            ],
-        );
-        let _ = cr.fill();
-        // Bark plates.
-        set_rgb(cr, pal.bark, 1.0);
-        let mut x = 24.0;
-        let mut n = 0u32;
-        while x < w - 40.0 {
-            let len = 28.0 + (n * 17 % 40) as f64;
-            let y = self.top + 5.0 + (n * 7 % 3) as f64 * 3.0;
-            chamfer_rect(cr, x, y, len, 5.0, 2.0);
-            let _ = cr.fill();
-            x += len + 36.0 + (n * 13 % 30) as f64;
-            n += 1;
-        }
-    }
-
     /// Circuit veins: two rails with right-angle steps and diamond nodes.
     fn vein_path(&self, cr: &Context) {
-        let w = self.w;
-        for (y0, dy) in [(self.top + 20.0, 6.0), (self.top + 32.0, -6.0)] {
-            let mut x = 0.0;
-            let mut up = false;
-            cr.move_to(0.0, y0);
-            while x < w {
-                let nx = (x + VEIN_STEP).min(w);
-                let y = if up { y0 + dy } else { y0 };
-                cr.line_to(x + 12.0_f64.min(nx - x), y);
-                cr.line_to(nx - 12.0_f64.min(nx - x), y);
-                up = !up;
-                let ny = if up { y0 + dy } else { y0 };
-                cr.line_to(nx - 6.0_f64.min(nx - x), ny);
-                cr.line_to(nx, ny);
-                x = nx;
+        for (off, dy) in RAILS {
+            let pts = rail_points(&self.centre, self.w, off, dy);
+            cr.move_to(pts[0].0, pts[0].1);
+            for p in &pts[1..] {
+                cr.line_to(p.0, p.1);
             }
         }
     }
@@ -124,7 +113,8 @@ impl Branch {
     fn nodes(&self, cr: &Context) {
         let mut x = VEIN_STEP;
         while x < self.w {
-            for y in [self.top + 20.0, self.top + 32.0] {
+            for (off, _) in RAILS {
+                let y = y_at(&self.centre, x) + off;
                 chamfer_poly(cr, &[(x, y - 3.0), (x + 3.0, y), (x, y + 3.0), (x - 3.0, y)]);
             }
             x += VEIN_STEP;
@@ -136,14 +126,61 @@ impl Branch {
         cr.set_line_width(1.5);
         let mut x = 50.0;
         let mut n = 0usize;
-        let y = self.top + 26.0;
         while x < self.w - 30.0 {
-            rune(cr, x, y, n);
+            rune(cr, x, y_at(&self.centre, x), n);
             let _ = cr.stroke();
             x += RUNE_STEP;
             n += 1;
         }
     }
+
+    /// Paint the skin's body, or blit it if nothing it depends on changed.
+    fn paint_body(&self, cr: &Context, pal: &Palette) {
+        let key = (self.w, self.top, self.height, pal.clone());
+        let mut cache = self.cache.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.key != key) {
+            let size = (self.w.ceil() as i32, (self.top + self.height).ceil() as i32);
+            let painted = ImageSurface::create(Format::ARgb32, size.0, size.1).ok().and_then(|surface| {
+                let bc = Context::new(&surface).ok()?;
+                self.skin.body(&bc, pal, self.w, self.top, self.height);
+                drop(bc);
+                Some(surface)
+            });
+            *cache = painted.map(|surface| BodyCache { key, surface });
+        }
+        match cache.as_ref() {
+            Some(c) => {
+                if cr.set_source_surface(&c.surface, 0.0, 0.0).is_ok() {
+                    let _ = cr.paint();
+                }
+            }
+            // No surface to cache into: paint straight.
+            None => self.skin.body(cr, pal, self.w, self.top, self.height),
+        }
+    }
+}
+
+/// Vein rails: offset from the centreline, and which way each steps.
+const RAILS: [(f64, f64); 2] = [(-6.0, 6.0), (6.0, -6.0)];
+
+/// Vertices of one rail, left to right: right-angle steps every `VEIN_STEP`,
+/// the step levels sitting `off` from the centreline.
+fn rail_points(centre: &[(f64, f64)], w: f64, off: f64, dy: f64) -> Vec<(f64, f64)> {
+    let lvl = |x: f64, up: bool| y_at(centre, x) + off + if up { dy } else { 0.0 };
+    let mut pts = vec![(0.0, lvl(0.0, false))];
+    let mut x = 0.0;
+    let mut up = false;
+    while x < w {
+        let nx = (x + VEIN_STEP).min(w);
+        let (a, b) = (x + 12.0_f64.min(nx - x), nx - 12.0_f64.min(nx - x));
+        pts.push((a, lvl(a, up)));
+        pts.push((b, lvl(b, up)));
+        up = !up;
+        pts.push((nx - 6.0_f64.min(nx - x), lvl(nx - 6.0_f64.min(nx - x), up)));
+        pts.push((nx, lvl(nx, up)));
+        x = nx;
+    }
+    pts
 }
 
 /// A small glyph built from straight strokes, 8 wide and 12 tall.
@@ -164,9 +201,12 @@ fn rune(cr: &Context, x: f64, y: f64, n: usize) {
 
 impl SceneActor for Branch {
     fn update(&mut self, _dt: f64, s: &SceneState) {
-        self.w = s.band.w as f64;
-        self.top = top(s.band.h as f64);
-        self.height = height(s.band.h as f64);
+        let (w, t, h) = (s.band.w as f64, top(s.band.h as f64), height(s.band.h as f64));
+        if (w, t, h) != (self.w, self.top, self.height) || self.centre.is_empty() {
+            (self.w, self.top, self.height) = (w, t, h);
+            self.centre = self.skin.centreline(w, t, h);
+            self.perch = self.skin.perch_line(w, t, h).into();
+        }
         self.state = s.view.state;
         self.lead = s.view.lead.unwrap_or(Actor::Huginn);
         self.t = s.t;
@@ -176,7 +216,7 @@ impl SceneActor for Branch {
         if self.w <= 0.0 {
             return;
         }
-        self.body(cr, pal);
+        self.paint_body(cr, pal);
         cr.set_line_width(2.0);
 
         let flicker = self.state == EventKind::Error && self.t < FLICKER_SECS;
@@ -200,7 +240,7 @@ impl SceneActor for Branch {
                 let px = pulse_pos(self.t, self.w, k);
                 for (half, alpha) in [(30.0, 0.35), (18.0, 0.7), (7.0, 1.0)] {
                     cr.save().ok();
-                    cr.rectangle(px - half, self.top, half * 2.0, self.height);
+                    cr.rectangle(px - half, 0.0, half * 2.0, self.top + self.height);
                     cr.clip();
                     set_rgb(cr, pal.vein_active, alpha);
                     self.vein_path(cr);
@@ -214,18 +254,15 @@ impl SceneActor for Branch {
             let front = (self.t / SWEEP_SECS) * (self.w + 90.0);
             let skew = 14.0;
             set_rgb(cr, pal.sweep, 0.35);
+            let half = self.height / 2.0;
+            let at = |x: f64, d: f64| (x, y_at(&self.centre, x) + d);
             chamfer_poly(
                 cr,
-                &[
-                    (front - 90.0 + skew, self.top),
-                    (front + skew, self.top),
-                    (front, self.top + self.height),
-                    (front - 90.0, self.top + self.height),
-                ],
+                &[at(front - 90.0 + skew, -half), at(front + skew, -half), at(front, half), at(front - 90.0, half)],
             );
             let _ = cr.fill();
             cr.save().ok();
-            cr.rectangle(front - 90.0, self.top, 90.0, self.height);
+            cr.rectangle(front - 90.0, 0.0, 90.0, self.top + self.height);
             cr.clip();
             set_rgb(cr, pal.sweep, 1.0);
             self.vein_path(cr);
@@ -252,6 +289,83 @@ impl SceneActor for Branch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use super::super::procedural_branch::ProceduralBranch;
+    use std::cell::Cell;
+    use ygg_core::geometry::Rect;
+    use ygg_core::session::PerchView;
+
+    fn scene_state(w: i32, h: i32) -> SceneState {
+        SceneState {
+            view: PerchView { state: EventKind::Idle, lead: None, since: std::time::Instant::now() },
+            band: Rect { x: 0, y: 35, w, h },
+            lanes: Vec::new(),
+            t: 0.0,
+            focused_on_attention: false,
+            perch: Rc::from([]),
+        }
+    }
+
+    #[test]
+    fn straight_centreline_matches_old_rails() {
+        let mut b = Branch::new(Rc::new(ProceduralBranch));
+        b.update(0.0, &scene_state(900, 96));
+        let top = 48.0;
+        for (off, dy, base, stepped) in [(-6.0, 6.0, top + 20.0, top + 26.0), (6.0, -6.0, top + 32.0, top + 26.0)] {
+            let pts = rail_points(&b.centre, 900.0, off, dy);
+            assert_eq!(pts[0], (0.0, base), "rail starts at the old y0");
+            assert!(pts.iter().all(|p| p.1 == base || p.1 == stepped), "rail {off}: {pts:?}");
+            assert!(pts.iter().any(|p| p.1 == stepped), "rail {off} steps");
+        }
+        assert_eq!(b.perch.first().map(|p| p.0), Some(0.0));
+        for x in [0.0, 1.0, 450.5, 899.0, 900.0] {
+            assert_eq!(y_at(&b.perch, x), top, "perch at {x}");
+        }
+    }
+
+    #[test]
+    fn y_at_interpolates_and_clamps() {
+        let line = [(0.0, 10.0), (100.0, 30.0)];
+        assert_eq!(y_at(&line, 50.0), 20.0);
+        assert_eq!(y_at(&line, -5.0), 10.0);
+        assert_eq!(y_at(&line, 200.0), 30.0);
+        let bent = [(0.0, 0.0), (10.0, 10.0), (20.0, 0.0)];
+        assert_eq!(y_at(&bent, 15.0), 5.0);
+    }
+
+    struct CountingSkin(Rc<Cell<u32>>);
+
+    impl BranchSkin for CountingSkin {
+        fn body(&self, _cr: &Context, _pal: &Palette, _w: f64, _top: f64, _height: f64) {
+            self.0.set(self.0.get() + 1);
+        }
+        fn centreline(&self, w: f64, top: f64, _height: f64) -> Vec<(f64, f64)> {
+            vec![(0.0, top + 26.0), (w, top + 26.0)]
+        }
+        fn perch_line(&self, w: f64, top: f64, _height: f64) -> Vec<(f64, f64)> {
+            vec![(0.0, top), (w, top)]
+        }
+    }
+
+    #[test]
+    fn body_cache_repaints_on_palette_change() {
+        let count = Rc::new(Cell::new(0));
+        let mut b = Branch::new(Rc::new(CountingSkin(count.clone())));
+        b.update(0.0, &scene_state(900, 96));
+        let surface = ImageSurface::create(Format::ARgb32, 900, 96).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        let pal = Palette::fallback_cybr();
+        b.draw(&cr, &pal);
+        b.draw(&cr, &pal);
+        assert_eq!(count.get(), 1, "same palette paints the body once");
+        let mut other = pal.clone();
+        other.bark = Rgb(0.9, 0.1, 0.1);
+        b.draw(&cr, &other);
+        assert_eq!(count.get(), 2, "a changed palette paints again");
+        b.update(0.0, &scene_state(800, 96));
+        b.draw(&cr, &other);
+        assert_eq!(count.get(), 3, "a resized band paints again");
+    }
 
     #[test]
     fn branch_is_bottom_half_of_band() {
