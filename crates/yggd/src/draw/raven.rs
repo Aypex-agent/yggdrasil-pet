@@ -36,6 +36,9 @@ const BREATH_AMP: f64 = 0.025;
 const FEET_DROP: f64 = 2.0;
 /// Tallest the silhouette gets, so a headroom flight keeps its head in the band.
 const HEIGHT_PX: f64 = 31.0;
+/// How far the drawn raven reaches either side of its feet (the outline
+/// spans -22..29 facing right, mirrored facing left), plus a pixel of air.
+const HALF_SPAN: f64 = 30.0;
 
 /// Lead and other raven modes for a state. `focused_attention` is true when the
 /// user is looking at the window that wants attention.
@@ -128,10 +131,11 @@ impl Raven {
         lo + (self.rng >> 11) as f64 / (1u64 << 53) as f64 * (hi - lo)
     }
 
-    /// True when a raven at `x` may rise above the band top. With no lanes it
-    /// never may: it flies only inside the headroom.
+    /// True when a raven at `x` may rise above the band top: its whole span,
+    /// wings included, fits inside a lane. With no lanes it never may: it
+    /// flies only inside the headroom.
     pub fn may_enter_bar(x: f64, lanes: &[(i32, i32)]) -> bool {
-        lanes.iter().any(|&(a, b)| x >= a as f64 && x <= b as f64)
+        lanes.iter().any(|&(a, b)| x - HALF_SPAN >= a as f64 && x + HALF_SPAN <= b as f64)
     }
 
     /// Pose for a summons: a fixed place, facing and mode at full glow, with
@@ -483,6 +487,26 @@ mod tests {
         assert!(Raven::may_enter_bar(150.0, &lanes));
         assert!(Raven::may_enter_bar(450.0, &lanes));
         assert!(!Raven::may_enter_bar(150.0, &[]));
+    }
+
+    #[test]
+    fn the_whole_raven_must_fit_in_the_lane() {
+        // The raven reaches HALF_SPAN either side of its feet; near a lane's
+        // edge its wing would clip the bar segment beside the gap.
+        let lanes = [(100, 200)];
+        assert!(Raven::may_enter_bar(100.0 + HALF_SPAN, &lanes));
+        assert!(Raven::may_enter_bar(200.0 - HALF_SPAN, &lanes));
+        assert!(!Raven::may_enter_bar(100.0 + HALF_SPAN - 1.0, &lanes));
+        assert!(!Raven::may_enter_bar(200.0 - HALF_SPAN + 1.0, &lanes));
+        // A lane narrower than the raven admits nothing.
+        let narrow = [(100, 100 + (2.0 * HALF_SPAN) as i32 - 2)];
+        assert!(!(90..=200).any(|x| Raven::may_enter_bar(x as f64, &narrow)));
+    }
+
+    #[test]
+    fn half_span_covers_the_drawn_outline() {
+        let reach = BODY.iter().chain(&WING_SPREAD).chain(&WING_FOLDED).map(|p| p.0.abs());
+        assert!(reach.fold(0.0, f64::max) <= HALF_SPAN);
     }
 
     #[test]

@@ -42,5 +42,5 @@ Not testable here: suspend, DPMS and hotplug. The user's screen never sleeps; re
 - 6 Hook flow: the user saw the colours flare at the right times.
 - 7 Summons: plays from another workspace. The user loves it but found 2× too small to notice in a game, and liked a perspective "approach" grow, so the peek is now 3× and the flyby grows 2.5× → 6×. Summons CPU: ~4-6% of one core for the ~4 s it plays, then idle. Not yet seen: repeats at 90/180 s, refocus cancelling, `waiting` = peek only (unit-tested).
 - 8 AskUserQuestion: DOES trigger a summons. No mapping change needed.
-- 9 Lanes: not done yet.
+- 9 Lanes: done. Measured from the bar screenshot: gaps x=361-715 and 1116-1320 on DP-1, set in the live config and checked with `yggd --debug` (the red lane tint matches the gaps). `may_enter_bar` now requires the whole wingspan (HALF_SPAN 30 px) inside the lane, so the config holds true gap edges; revisit HALF_SPAN when the sprite art changes the raven's size.
 - Next, per the user: finish and merge `feat/mvp` first, then the raven art plan (the spec now includes the peck idea).
