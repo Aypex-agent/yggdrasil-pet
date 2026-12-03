@@ -1,0 +1,232 @@
+{
+ "1": {
+  "class_type": "UNETLoader",
+  "_meta": {
+   "title": "Qwen-Image-Edit 2511 (fp8mixed)"
+  },
+  "inputs": {
+   "unet_name": "qwen_image_edit_2511_fp8mixed.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "2": {
+  "class_type": "LoraLoaderModelOnly",
+  "_meta": {
+   "title": "Lightning 4-step LoRA"
+  },
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "lora_name": "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+   "strength_model": 1.0
+  }
+ },
+ "3": {
+  "class_type": "ModelSamplingAuraFlow",
+  "_meta": {
+   "title": "Sampling shift"
+  },
+  "inputs": {
+   "model": [
+    "2",
+    0
+   ],
+   "shift": 3.1
+  }
+ },
+ "4": {
+  "class_type": "CFGNorm",
+  "_meta": {
+   "title": "CFG norm"
+  },
+  "inputs": {
+   "model": [
+    "3",
+    0
+   ],
+   "strength": 1.0
+  }
+ },
+ "5": {
+  "class_type": "CLIPLoader",
+  "_meta": {
+   "title": "Qwen2.5-VL text encoder (on CPU: keeps VRAM for the edit model)"
+  },
+  "inputs": {
+   "clip_name": "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+   "type": "qwen_image",
+   "device": "cpu"
+  }
+ },
+ "6": {
+  "class_type": "VAELoader",
+  "_meta": {
+   "title": "Qwen-Image VAE"
+  },
+  "inputs": {
+   "vae_name": "qwen_image_vae.safetensors"
+  }
+ },
+ "7": {
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "Hero raven"
+  },
+  "inputs": {
+   "image": "ygg_huginn_hero.png"
+  }
+ },
+ "8": {
+  "class_type": "FluxKontextImageScale",
+  "_meta": {
+   "title": "Scale to model size"
+  },
+  "inputs": {
+   "image": [
+    "7",
+    0
+   ]
+  }
+ },
+ "9": {
+  "class_type": "TextEncodeQwenImageEditPlus",
+  "_meta": {
+   "title": "Edit instruction"
+  },
+  "inputs": {
+   "clip": [
+    "5",
+    0
+   ],
+   "vae": [
+    "6",
+    0
+   ],
+   "image1": [
+    "8",
+    0
+   ],
+   "prompt": "Turn this exact raven into a paper-doll puppet parts sheet. Draw its six parts as separate pieces, spread apart with clear empty magenta gaps between them, all in the same side view facing right and at the same size as in the original: 1) the head with beak and eye, 2) the body without head, wings, tail or legs, 3) the near wing, folded, 4) the far wing, folded, 5) the tail, 6) the two legs with feet. Give each piece a little extra length where it joins another piece. Keep the exact same pixel art style, colours, cyan feather patterns, purple sheen and red eye. Plain flat solid magenta background, nothing else, no text, no labels."
+  }
+ },
+ "10": {
+  "class_type": "TextEncodeQwenImageEditPlus",
+  "_meta": {
+   "title": "Empty negative"
+  },
+  "inputs": {
+   "clip": [
+    "5",
+    0
+   ],
+   "vae": [
+    "6",
+    0
+   ],
+   "prompt": ""
+  }
+ },
+ "11": {
+  "class_type": "FluxKontextMultiReferenceLatentMethod",
+  "_meta": {
+   "title": "Reference method (positive)"
+  },
+  "inputs": {
+   "conditioning": [
+    "9",
+    0
+   ],
+   "reference_latents_method": "index_timestep_zero"
+  }
+ },
+ "12": {
+  "class_type": "FluxKontextMultiReferenceLatentMethod",
+  "_meta": {
+   "title": "Reference method (negative)"
+  },
+  "inputs": {
+   "conditioning": [
+    "10",
+    0
+   ],
+   "reference_latents_method": "index_timestep_zero"
+  }
+ },
+ "13": {
+  "class_type": "VAEEncode",
+  "_meta": {
+   "title": "Encode hero"
+  },
+  "inputs": {
+   "pixels": [
+    "8",
+    0
+   ],
+   "vae": [
+    "6",
+    0
+   ]
+  }
+ },
+ "14": {
+  "class_type": "KSampler",
+  "_meta": {
+   "title": "Sample (4 steps)"
+  },
+  "inputs": {
+   "model": [
+    "4",
+    0
+   ],
+   "positive": [
+    "11",
+    0
+   ],
+   "negative": [
+    "12",
+    0
+   ],
+   "latent_image": [
+    "13",
+    0
+   ],
+   "seed": 4001,
+   "steps": 4,
+   "cfg": 1.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "denoise": 1.0
+  }
+ },
+ "15": {
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "Decode"
+  },
+  "inputs": {
+   "samples": [
+    "14",
+    0
+   ],
+   "vae": [
+    "6",
+    0
+   ]
+  }
+ },
+ "16": {
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "Save parts sheet"
+  },
+  "inputs": {
+   "images": [
+    "15",
+    0
+   ],
+   "filename_prefix": "ygg/parts_huginn"
+  }
+ }
+}
