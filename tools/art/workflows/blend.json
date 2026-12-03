@@ -1,0 +1,189 @@
+{
+ "1": {
+  "class_type": "CheckpointLoaderSimple",
+  "_meta": {
+   "title": "SDXL base"
+  },
+  "inputs": {
+   "ckpt_name": "sd_xl_base_1.0.safetensors"
+  }
+ },
+ "2": {
+  "class_type": "LoraLoader",
+  "_meta": {
+   "title": "Pixel Art XL LoRA"
+  },
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "clip": [
+    "1",
+    1
+   ],
+   "lora_name": "pixel-art-xl.safetensors",
+   "strength_model": 1.0,
+   "strength_clip": 1.0
+  }
+ },
+ "3": {
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "Positive prompt"
+  },
+  "inputs": {
+   "clip": [
+    "2",
+    1
+   ],
+   "text": "pixel art, a common raven standing in strict side view facing right, full body, heavy deep hooked black beak, flat crown, shaggy throat hackles, long wedge-shaped tail, folded wings with long primary feathers, glossy black plumage with subtle blue-violet sheen, a few glowing cyan feather accents on the wing, small glowing red eye, bold simple shapes, clean hard outline, game sprite, centered, (isolated on a plain flat solid magenta background:1.25)"
+  }
+ },
+ "4": {
+  "class_type": "CLIPTextEncode",
+  "_meta": {
+   "title": "Negative prompt"
+  },
+  "inputs": {
+   "clip": [
+    "2",
+    1
+   ],
+   "text": "pigeon, dove, crow chick, round head, short tail, fluffy, cute chibi, multiple birds, branch, perch, ground, shadow, gradient background, scenery, text, watermark, frame, blurry, photo, 3d render, blue background, navy background, dark background, night sky, vignette, pink bird, magenta bird, outline only, sketch, transparent bird"
+  }
+ },
+ "5": {
+  "class_type": "ControlNetLoader",
+  "_meta": {
+   "title": "SDXL canny ControlNet (xinsir V2)"
+  },
+  "inputs": {
+   "control_net_name": "xinsir-controlnet-canny-sdxl-1.0-V2.safetensors"
+  }
+ },
+ "6": {
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "Raven edge guide"
+  },
+  "inputs": {
+   "image": "ygg_raven_canny.png"
+  }
+ },
+ "7": {
+  "class_type": "ControlNetApplyAdvanced",
+  "_meta": {
+   "title": "Apply raven silhouette"
+  },
+  "inputs": {
+   "positive": [
+    "3",
+    0
+   ],
+   "negative": [
+    "4",
+    0
+   ],
+   "control_net": [
+    "5",
+    0
+   ],
+   "image": [
+    "6",
+    0
+   ],
+   "strength": 0.7,
+   "start_percent": 0.0,
+   "end_percent": 0.8,
+   "vae": [
+    "1",
+    2
+   ]
+  }
+ },
+ "9": {
+  "class_type": "KSampler",
+  "_meta": {
+   "title": "Blend (img2img)"
+  },
+  "inputs": {
+   "model": [
+    "2",
+    0
+   ],
+   "positive": [
+    "7",
+    0
+   ],
+   "negative": [
+    "7",
+    1
+   ],
+   "latent_image": [
+    "13",
+    0
+   ],
+   "seed": 1001,
+   "steps": 30,
+   "cfg": 6.5,
+   "sampler_name": "dpmpp_2m",
+   "scheduler": "karras",
+   "denoise": 0.3
+  }
+ },
+ "10": {
+  "class_type": "VAEDecode",
+  "_meta": {
+   "title": "Decode"
+  },
+  "inputs": {
+   "samples": [
+    "9",
+    0
+   ],
+   "vae": [
+    "1",
+    2
+   ]
+  }
+ },
+ "11": {
+  "class_type": "SaveImage",
+  "_meta": {
+   "title": "Save blend"
+  },
+  "inputs": {
+   "images": [
+    "10",
+    0
+   ],
+   "filename_prefix": "ygg/blend"
+  }
+ },
+ "12": {
+  "class_type": "LoadImage",
+  "_meta": {
+   "title": "Composite to blend"
+  },
+  "inputs": {
+   "image": "ygg_comp_A.png"
+  }
+ },
+ "13": {
+  "class_type": "VAEEncode",
+  "_meta": {
+   "title": "Encode composite"
+  },
+  "inputs": {
+   "pixels": [
+    "12",
+    0
+   ],
+   "vae": [
+    "1",
+    2
+   ]
+  }
+ }
+}

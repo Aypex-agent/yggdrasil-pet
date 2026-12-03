@@ -83,3 +83,14 @@ Per-frame sprite animation; training a LoRA (only if consistency fails); Ratatos
 - **Detail lost at 48 px:** prompt for bold shapes, and allow hand touch-up.
 - **Tooling churn:** comfy-mcp is pre-1.0, so pin it.
 - **comfy-mcp may expect a comfy-cli workspace:** register `~/ComfyUI` with `comfy set-default`.
+
+## Amendment (2026-12-03, the user, after seeing the heroes)
+
+- **Not twins.** Each raven gets its own art, combined from the hero sheet:
+  - **Huginn = A:** #6's purple-sheen head and subtle shading, with #4's cyan pattern on the wing and tail.
+  - **Muninn = B:** #5's glowing tail feathers and throat streaks, with #3's black beak and head.
+  - Both have **red eyes**; the user said they tie the pair together.
+- **Glow colours.** At rest each raven shows the art's own colours: cyan patterns and red eyes.
+  - When its function fires (Huginn: thinking and tools; Muninn: memory reads), the raven's theme colour floods its patterns and eyes with a **heavy phosphor glow** that overwhelms the base colours. The colour is Huginn red and Muninn green, taken from the live theme.
+  - The base cyan is slightly dimmed so it does not fight the green or shift the red.
+  - This replaces "eyes and wing accents are recoloured to the live theme at all times".
