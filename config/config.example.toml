@@ -14,8 +14,8 @@ fps_active = 60
 fps_idle = 30
 
 # Milliseconds the overlay takes to ease toward a window's new position
-# (0 = snap instantly).
-ease_ms = 150
+# (0 = snap instantly). The default matches Hyprland's window animation.
+ease_ms = 380
 
 # Seconds without an event before a thinking or memory-reading agent, or one
 # running a tool, is shown as idle (an interrupted agent sends no stop event).

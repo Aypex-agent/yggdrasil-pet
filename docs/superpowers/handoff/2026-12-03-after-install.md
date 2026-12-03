@@ -16,7 +16,7 @@ The previous session ran in an agent terminal that predates the install, so it h
 ## Hands-on checks owed (with the user, in this order)
 1. **Padding:** this agent terminal has 96 px of top padding. If not, close ALL agent terminals and reopen (Ghostty single-instance).
 2. **Live resize:** the band follows the window when it resizes or retiles. Risk: `set_default_size` on a mapped layer surface may not resize it. If so, use `set_size_request` on the DrawingArea, or remap.
-3. **Easing:** do the `at` animation probe (does `hyprctl activewindow` report animated or final `at`?), then judge the easing feel (`ease_ms`, default 150).
+3. **Easing:** do the `at` animation probe (does `hyprctl activewindow` report animated or final `at`?), then judge the easing feel (`ease_ms`, now 380 to match Hyprland's window animation; see check results below).
 4. **Visibility:** focus changes, workspace switches, and hiding for non-agent windows and fullscreen.
 5. **Click-through** inside the band.
 6. **Real hook flow:** a prompt makes Huginn pace, a Read makes Muninn hop, Bash pulses the veins, and the end of the turn sweeps.

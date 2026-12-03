@@ -30,6 +30,13 @@ pub fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Quintic ease-out, `t` clamped to 0..=1: close to Hyprland's default
+/// `easeOutQuint` window animation, so the perch moves with the window.
+fn ease_out_quint(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(5)
+}
+
 /// ToolExec's travelling pulses repaint at most this often.
 const TOOL_EXEC_FPS: u32 = 30;
 /// Wake this long after a computed pose change, so the change has happened.
@@ -69,7 +76,7 @@ fn eased(from: Geo, to: Geo, elapsed: Duration, ease_ms: u32) -> Geo {
         return to;
     }
     let t = elapsed.as_secs_f64() * 1000.0 / ease_ms as f64;
-    if t >= 1.0 { to } else { lerp_geo(from, to, ease_out(t)) }
+    if t >= 1.0 { to } else { lerp_geo(from, to, ease_out_quint(t)) }
 }
 
 struct Anim {
@@ -544,6 +551,19 @@ mod tests {
         }
         // ease-out is fast at the start
         assert!(ease_out(0.5) > 0.5);
+    }
+
+    #[test]
+    fn perch_ease_is_quint_and_leads_the_cubic() {
+        assert_eq!(ease_out_quint(0.0), 0.0);
+        assert_eq!(ease_out_quint(1.0), 1.0);
+        assert_eq!(ease_out_quint(-1.0), 0.0);
+        assert_eq!(ease_out_quint(2.0), 1.0);
+        assert!((ease_out_quint(0.5) - 0.96875).abs() < 1e-12);
+        for n in 1..20 {
+            let t = n as f64 / 20.0;
+            assert!(ease_out_quint(t) > ease_out(t));
+        }
     }
 
     #[test]

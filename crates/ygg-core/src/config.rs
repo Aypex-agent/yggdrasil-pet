@@ -21,7 +21,7 @@ impl Default for Config {
             lanes: Vec::new(),
             fps_active: 60,
             fps_idle: 30,
-            ease_ms: 150,
+            ease_ms: 380,
             stale_thinking_s: 180,
             stale_tool_s: 600,
         }
@@ -91,7 +91,7 @@ mod tests {
         assert!(c.lanes.is_empty());
         assert_eq!(c.fps_active, 60);
         assert_eq!(c.fps_idle, 30);
-        assert_eq!(c.ease_ms, 150);
+        assert_eq!(c.ease_ms, 380);
         assert_eq!(c.stale_thinking_s, 180);
         assert_eq!(c.stale_tool_s, 600);
     }
@@ -128,7 +128,7 @@ mod tests {
     fn config_ease_ms() {
         assert_eq!(Config::from_toml("ease_ms = 0\n").ease_ms, 0);
         assert_eq!(Config::from_toml("ease_ms = 300\n").ease_ms, 300);
-        assert_eq!(Config::from_toml("ease_ms = -5\n").ease_ms, 150);
+        assert_eq!(Config::from_toml("ease_ms = -5\n").ease_ms, 380);
     }
 
     #[test]

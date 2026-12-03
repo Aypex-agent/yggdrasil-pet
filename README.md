@@ -72,7 +72,7 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 | `offset_y` | `0` | Vertical nudge of the band, px (negative is up). |
 | `fps_active` | `60` | Frame rate while an agent is active. |
 | `fps_idle` | `30` | Frame rate while idle (hidden uses 0). |
-| `ease_ms` | `150` | Ease time toward a window's new position; 0 snaps. |
+| `ease_ms` | `380` | Ease time toward a window's new position, matching Hyprland's default window animation (easeOutQuint, speed 3.79); 0 snaps. |
 | `stale_thinking_s` | `180` | Seconds without an event before thinking or memory reading shows as idle. |
 | `stale_tool_s` | `600` | Seconds without an event before a running tool shows as idle. |
 | `lanes` | `[]` | `[start, end]` monitor x-ranges of the bar's gaps that ravens may fly up through; empty means no flight into the bar. |

@@ -61,7 +61,10 @@ pub fn spawn(tx: async_channel::Sender<TrackerUpdate>) {
 
 fn reader(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Sender<()>) {
     loop {
-        match hypr_socket(".socket2.sock").ok_or(std::io::ErrorKind::NotFound.into()).and_then(UnixStream::connect) {
+        match hypr_socket(".socket2.sock")
+            .ok_or(std::io::ErrorKind::NotFound.into())
+            .and_then(UnixStream::connect)
+        {
             Ok(mut s) => {
                 eprintln!("yggd: connected to hyprland socket2");
                 let _ = poke.send(());
@@ -92,6 +95,24 @@ fn reader(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Sender<()>) {
     }
 }
 
+/// The same active window as the last poll, at a new position or size.
+fn geometry_moved(last: Option<&Option<Client>>, now: &Option<Client>) -> bool {
+    match (last, now) {
+        (Some(Some(a)), Some(b)) => a.address == b.address && (a.at != b.at || a.size != b.size),
+        _ => false,
+    }
+}
+
+/// Whether this poll should keep the fast burst going: the focused target
+/// window moved or resized since the last poll.
+fn extends_burst(
+    target_focused: bool,
+    last: Option<&Option<Client>>,
+    now: &Option<Client>,
+) -> bool {
+    target_focused && geometry_moved(last, now)
+}
+
 fn poller(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Receiver<()>) {
     let mut burst_until = Instant::now();
     let mut target_focused = false;
@@ -113,12 +134,16 @@ fn poller(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Receiver<()>) {
         }
         if poked || first {
             first = false;
-            if let Some(c) = request("j/clients").ok().and_then(|s| parse_clients(&s).ok())
+            if let Some(c) = request("j/clients")
+                .ok()
+                .and_then(|s| parse_clients(&s).ok())
                 && tx.send_blocking(TrackerUpdate::Clients(c)).is_err()
             {
                 return;
             }
-            if let Some(m) = request("j/monitors").ok().and_then(|s| parse_monitors(&s).ok())
+            if let Some(m) = request("j/monitors")
+                .ok()
+                .and_then(|s| parse_monitors(&s).ok())
                 && tx.send_blocking(TrackerUpdate::Monitors(m)).is_err()
             {
                 return;
@@ -130,11 +155,87 @@ fn poller(tx: async_channel::Sender<TrackerUpdate>, poke: mpsc::Receiver<()>) {
             let active = parse_active_window(&s);
             target_focused = active.as_ref().is_some_and(is_target);
             if last_active.as_ref() != Some(&active) {
+                // Hyprland sends no events during an interactive drag or
+                // resize, so stay in the fast burst while the window moves.
+                if extends_burst(target_focused, last_active.as_ref(), &active) {
+                    burst_until = Instant::now() + BURST;
+                }
                 last_active = Some(active.clone());
                 if tx.send_blocking(TrackerUpdate::Active(active)).is_err() {
                     return;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ygg_core::hypr::Workspace;
+
+    fn client(at: (i32, i32), size: (i32, i32)) -> Client {
+        Client {
+            address: "0x1".into(),
+            class: "org.omarchy.agent".into(),
+            pid: 1,
+            at,
+            size,
+            workspace: Workspace {
+                id: 1,
+                name: "1".into(),
+            },
+            fullscreen: 0,
+            monitor: 0,
+            focus_history_id: 0,
+        }
+    }
+
+    #[test]
+    fn a_drag_or_resize_counts_as_motion() {
+        let a = client((5, 35), (950, 1040));
+        assert!(geometry_moved(
+            Some(&Some(a.clone())),
+            &Some(client((40, 35), (950, 1040)))
+        ));
+        assert!(geometry_moved(
+            Some(&Some(a.clone())),
+            &Some(client((5, 35), (900, 1040)))
+        ));
+    }
+
+    #[test]
+    fn a_title_change_or_no_change_is_not_motion() {
+        // Only the same window's position or size counts: a change elsewhere
+        // in the client must not keep the poller in its fast burst.
+        let a = client((5, 35), (950, 1040));
+        let mut b = a.clone();
+        b.focus_history_id = 3;
+        assert!(!geometry_moved(Some(&Some(a.clone())), &Some(b)));
+        assert!(!geometry_moved(Some(&Some(a.clone())), &Some(a.clone())));
+    }
+
+    #[test]
+    fn only_a_focused_target_moving_extends_the_burst() {
+        let a = client((5, 35), (950, 1040));
+        let moved = client((40, 35), (950, 1040));
+        assert!(extends_burst(
+            true,
+            Some(&Some(a.clone())),
+            &Some(moved.clone())
+        ));
+        assert!(!extends_burst(false, Some(&Some(a.clone())), &Some(moved)));
+        assert!(!extends_burst(true, Some(&Some(a.clone())), &Some(a)));
+    }
+
+    #[test]
+    fn focus_changes_and_first_poll_are_not_motion() {
+        let a = client((5, 35), (950, 1040));
+        let mut other = client((965, 35), (950, 1040));
+        other.address = "0x2".into();
+        assert!(!geometry_moved(None, &Some(a.clone())));
+        assert!(!geometry_moved(Some(&None), &Some(a.clone())));
+        assert!(!geometry_moved(Some(&Some(a.clone())), &Some(other)));
+        assert!(!geometry_moved(Some(&Some(a)), &None));
     }
 }
