@@ -15,14 +15,15 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
   `tol` of the key colour (enclosed pockets too, e.g. between the legs), erodes
   the alpha 1 px, keeps 8-connected parts of 400 px or more, and writes
   `DIR/part_N.png` plus `DIR/parts.draft.json` (bounding boxes).
-- `reduce --scale S [--palette tools/art/palette.json] IN_DIR OUT_DIR`: one box
+- `reduce --scale S [--palette PATH] IN_DIR OUT_DIR`: one box
   downscale, alpha cut at 128, nearest-colour quantise to the palette (no
   dithering). The reserved `eye` / `accent` colours become `*_eye.png` /
   `*_accent.png` masks and are painted `dark` in the sprite: a pixel is masked
   when a quarter of it is the reserved colour, and a blob of 4+ source pixels
   that no pixel covers that well (an eye split over a cell corner) keeps one
   mask pixel where it covers most. Pixels near the cutout key are never taken
-  for a reserved colour.
+  for a reserved colour. `--palette` defaults to this package's `palette.json`,
+  wherever you run from.
 - `branch --cuts TIP_END,BASE_START --height 48 [--force] IN OUT_DIR`: slices the
   reduced branch, writes `seam_check.png` (middle tiled 3x) and `branch.json`
   (slices, perch and centreline). Fails (without `--force`) if the middle's first
@@ -42,11 +43,27 @@ at x = width.
    `tools/art/workflows/`, filled in by Task 8).
 2. `contact` the candidates and choose.
 3. `cutout` each chosen sheet, then name the parts and set pivots by editing
-   the draft json into a raven `parts.json` (see below).
+   the draft json into a raven `parts.json` (see below; `origin` and `pivot`
+   are in raven units after `reduce`, not sheet pixels).
 4. `reduce` the raven parts and the branch to the shared palette.
 5. `branch` the reduced branch (check `seam_check.png`).
 6. `pack` into `assets/art`; point `art_dir` at it or copy it to
    `~/.local/share/yggdrasil-pet/art`.
+
+### Raven units for `origin`, `pivot` and `beak_tip`
+
+They are post-reduce raven units with the feet at the origin (facing right, y
+up negative): take the sheet pixel position, multiply by the reduce scale `S`,
+then subtract the feet position (also times `S`). For a sheet drawn like the
+`control` silhouette (feet at sheet pixel (512, 900)) reduced at `S = 1/16`,
+the feet are at (32, 56.25):
+
+- the head (with the beak) was cut out with bbox `[624, 372, 368, 208]` (from
+  `parts.draft.json`), so after `reduce` it is a 23x13 PNG and its `origin`
+  (the PNG's top-left) is (624/16 − 32, 372/16 − 56.25) = (7, −33);
+- the neck joint, the head's `pivot`, is at sheet pixel (688, 548):
+  (43 − 32, 34.25 − 56.25) = (11, −22);
+- the beak tip at sheet pixel (976, 500) gives `beak_tip` (29, −25).
 
 The raven directory given to `pack` holds the reduced PNGs plus a `parts.json`
 with `{"raven": {"parts": [{name, file, origin, pivot, z, eye_mask, accent_mask}],

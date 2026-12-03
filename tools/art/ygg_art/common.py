@@ -12,6 +12,8 @@ import numpy as np
 # palette is near it.
 KEY = "#ff00ff"
 KEY_TOL = 60.0
+# The shared palette: tools/art/palette.json, found from this package, not the cwd.
+PALETTE = Path(__file__).resolve().parents[1] / "palette.json"
 
 
 def hex_rgb(h: str) -> tuple[int, int, int]:

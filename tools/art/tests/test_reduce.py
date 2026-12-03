@@ -133,3 +133,16 @@ def test_reduce_split_speck_below_minimum_is_dropped(tmp_path):
     m[15, 15] = m[15, 16] = m[16, 15] = True
     _, eye = split_eye(tmp_path, 0.125, m)
     assert (eye[..., 3] == 255).sum() == 0
+
+
+def test_reduce_default_palette_does_not_depend_on_cwd(tmp_path, monkeypatch):
+    from ygg_art.cli import main
+
+    a = np.zeros((16, 16, 4), dtype=np.uint8)
+    a[:] = (76, 80, 94, 255)
+    d = tmp_path / "in"
+    d.mkdir()
+    Image.fromarray(a, "RGBA").save(d / "p.png")
+    monkeypatch.chdir(tmp_path)  # far from the repo root
+    assert main(["reduce", "--scale", "0.5", str(d), str(tmp_path / "out")]) == 0
+    assert (tmp_path / "out" / "p.png").exists()

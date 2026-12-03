@@ -5,7 +5,7 @@ import argparse
 import sys
 
 from .branch import SeamError, branch
-from .common import KEY, KEY_TOL
+from .common import KEY, KEY_TOL, PALETTE
 from .contact import contact
 from .control import control
 from .cutout import cutout
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("reduce", help="downscale and quantise to the palette")
     p.add_argument("--scale", type=float, required=True)
-    p.add_argument("--palette", default="tools/art/palette.json")
+    p.add_argument("--palette", default=str(PALETTE))
     p.add_argument("in_dir")
     p.add_argument("out_dir")
 
