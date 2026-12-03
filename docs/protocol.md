@@ -25,9 +25,11 @@ Maximum datagram size: 4096 bytes.
 ```python
 import json, os, socket
 ev = {"v": 1, "source": "pi", "session": "abc", "event": "thinking", "pid": os.getpid()}
-path = os.environ.get("YGG_SOCKET") or os.path.join(os.environ["XDG_RUNTIME_DIR"], "yggdrasil-pet.sock")
-try: socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(json.dumps(ev).encode(), path)
-except Exception: pass
+try:
+    path = os.environ.get("YGG_SOCKET") or os.path.join(os.environ["XDG_RUNTIME_DIR"], "yggdrasil-pet.sock")
+    socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(json.dumps(ev).encode(), path)
+except Exception:
+    pass
 ```
 
 ## ygg-emit CLI
