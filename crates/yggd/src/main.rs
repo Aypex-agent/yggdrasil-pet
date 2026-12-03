@@ -23,6 +23,8 @@ use ygg_core::protocol::{Actor, Event, EventKind};
 use ygg_core::geometry::Rect;
 use ygg_core::session::{PerchView, SessionStore, WindowRef};
 
+use draw::procedural_raven::ProceduralRaven;
+use draw::skin::RavenSkin;
 use perch::Perch;
 use tracker::{TrackerState, TrackerUpdate};
 
@@ -32,6 +34,8 @@ struct App {
     palette: Palette,
     tracker: TrackerState,
     perch: Perch,
+    /// How the ravens look, shared by the perch and the summons.
+    raven_skin: Rc<dyn RavenSkin>,
     app: gtk::Application,
     /// When the cue schedule was last polled.
     last_cue_poll: Instant,
@@ -171,7 +175,7 @@ impl App {
             match mon {
                 Some(m) => {
                     let corner = summons_corner(cue.workspace, ws);
-                    summons::play(&self.app, m, corner, cue.kind, &self.palette, self.config.fps_active)
+                    summons::play(&self.app, m, corner, cue.kind, &self.palette, &self.raven_skin, self.config.fps_active)
                 }
                 None => eprintln!("yggd: cue {cue:?} dropped: no focused monitor"),
             }
@@ -211,7 +215,8 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| {
         // The perch window is hidden most of the time; keep the app alive regardless.
         std::mem::forget(app.hold());
-        let perch = Perch::new(app);
+        let raven_skin: Rc<dyn RavenSkin> = Rc::new(ProceduralRaven);
+        let perch = Perch::new(app, raven_skin.clone());
         let config = load_config();
         perch.set_config(&config, debug);
         let store = SessionStore::new(
@@ -224,6 +229,7 @@ fn main() -> glib::ExitCode {
             palette: theme::load(),
             tracker: TrackerState::default(),
             perch,
+            raven_skin,
             app: app.clone(),
             last_cue_poll: Instant::now(),
             demo: demo.then(Instant::now),

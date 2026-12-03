@@ -16,6 +16,7 @@ use ygg_core::protocol::Actor;
 use ygg_core::session::CueKind;
 
 use crate::draw::raven::{Raven, RavenMode};
+use crate::draw::skin::{RavenPose, RavenSkin};
 use crate::perch::{ease_out, frame_due, gdk_monitor, overlay_window};
 
 /// The peeking raven is drawn at this multiple of the perch scale.
@@ -159,20 +160,21 @@ fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<F
     out
 }
 
-fn paint(cr: &gtk::cairo::Context, pal: &Palette, kind: CueKind, corner: Corner, t: f64, w: f64, h: f64) {
+fn paint(cr: &gtk::cairo::Context, pal: &Palette, skin: &Rc<dyn RavenSkin>, kind: CueKind, corner: Corner, t: f64, (w, h): (f64, f64)) {
     cr.save().ok();
     cr.set_operator(gtk::cairo::Operator::Clear);
     let _ = cr.paint();
     cr.restore().ok();
 
-    let mut raven = Raven::new(Actor::Huginn);
+    let mut raven = Raven::new(Actor::Huginn, skin.clone());
     for f in summons_frame(t, corner, kind, w, h) {
         raven.pose_for_cue(f.mode, 0.0, 0.0, f.face, t);
         cr.save().ok();
         cr.translate(f.x, f.y);
         cr.rotate(f.tilt * f.face as f64);
         cr.scale(f.scale, f.scale);
-        raven.draw_at(cr, pal, 1.0);
+        // A cue raven does not breathe: neutral stretch.
+        skin.draw(cr, pal, &RavenPose { stretch: 1.0, ..raven.pose() });
         cr.restore().ok();
     }
 }
@@ -192,7 +194,15 @@ fn finish(id: u64) {
 
 /// Play a cue on `monitor`, repainting at most `fps` times a second. A cue that
 /// arrives while another is playing is dropped, not queued.
-pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: CueKind, palette: &Palette, fps: u32) {
+pub fn play(
+    app: &gtk::Application,
+    monitor: &Monitor,
+    corner: Corner,
+    kind: CueKind,
+    palette: &Palette,
+    skin: &Rc<dyn RavenSkin>,
+    fps: u32,
+) {
     if PLAYING.get().is_some() {
         return;
     }
@@ -214,10 +224,11 @@ pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: Cue
 
     let clock = Rc::new(CueClock::default());
     let pal = palette.clone();
+    let skin = skin.clone();
     let area = gtk::DrawingArea::new();
     let c = clock.clone();
     area.set_draw_func(move |_, cr, w, h| {
-        paint(cr, &pal, kind, corner, c.t(Instant::now()), w as f64, h as f64);
+        paint(cr, &pal, &skin, kind, corner, c.t(Instant::now()), (w as f64, h as f64));
     });
     window.set_child(Some(&area));
 

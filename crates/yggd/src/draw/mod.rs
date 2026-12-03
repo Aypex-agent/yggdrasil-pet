@@ -1,8 +1,10 @@
 //! Procedural actors: the branch and the two ravens.
 
 pub mod branch;
+pub mod procedural_raven;
 pub mod raven;
 pub mod shapes;
+pub mod skin;
 
 use gtk4::cairo::Context;
 use ygg_core::geometry::Rect;
@@ -10,8 +12,11 @@ use ygg_core::palette::Palette;
 use ygg_core::protocol::Actor;
 use ygg_core::session::PerchView;
 
+use std::rc::Rc;
+
 use branch::Branch;
 use raven::Raven;
+use skin::RavenSkin;
 
 /// What an actor sees each frame. `band` is in surface coordinates; actors
 /// draw in band coordinates (origin at the band's top-left).
@@ -51,8 +56,11 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new() -> Scene {
-        Scene { branch: Branch::new(), ravens: [Raven::new(Actor::Huginn), Raven::new(Actor::Muninn)] }
+    pub fn new(raven_skin: Rc<dyn RavenSkin>) -> Scene {
+        Scene {
+            branch: Branch::new(),
+            ravens: [Raven::new(Actor::Huginn, raven_skin.clone()), Raven::new(Actor::Muninn, raven_skin)],
+        }
     }
 
     pub fn update(&mut self, dt: f64, s: &SceneState) {
@@ -100,6 +108,7 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use procedural_raven::ProceduralRaven;
     use std::time::Instant;
     use ygg_core::protocol::EventKind;
 
@@ -117,7 +126,7 @@ mod tests {
 
     #[test]
     fn scene_sleeps_only_when_nothing_moves() {
-        let mut s = Scene::new();
+        let mut s = Scene::new(Rc::new(ProceduralRaven));
         for n in 0..90 {
             s.update(FRAME, &state(EventKind::Idle, n as f64 * FRAME));
         }
@@ -125,7 +134,7 @@ mod tests {
         assert!(!s.is_animating());
         assert!(s.next_change().is_some_and(|d| d > 0.0));
         for k in [EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec] {
-            let mut s = Scene::new();
+            let mut s = Scene::new(Rc::new(ProceduralRaven));
             for n in 0..30 {
                 s.update(FRAME, &state(k, n as f64 * FRAME));
                 assert_eq!(s.next_change(), None, "{k:?} frame {n}");
@@ -137,7 +146,7 @@ mod tests {
     /// the scene allows it. Returns, for every component of every actor's pose
     /// key (branch, then each raven), each distinct value and when it appeared.
     fn timeline(kind: EventKind, secs: f64, sleep: bool) -> Vec<Vec<(f64, i32)>> {
-        let mut s = Scene::new();
+        let mut s = Scene::new(Rc::new(ProceduralRaven));
         let mut t = 0.0;
         let mut out: Vec<Vec<(f64, i32)>> = Vec::new();
         s.update(0.0, &state(kind, t));

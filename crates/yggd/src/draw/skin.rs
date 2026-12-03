@@ -1,0 +1,46 @@
+//! The seam between what a raven does and how it looks. `raven.rs` decides the
+//! pose each frame; a skin turns a pose into pixels.
+
+use gtk4::cairo::Context;
+use ygg_core::palette::Palette;
+use ygg_core::protocol::Actor;
+
+/// Everything a skin needs to draw one raven, in the raven's own units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RavenPose {
+    pub who: Actor,
+    /// Where the feet rest.
+    pub x: f64,
+    pub y: f64,
+    /// -1 left, 1 right, 0 toward the viewer.
+    pub facing: i8,
+    /// Vertical scale from breathing and the error ruffle; 1.0 is neutral.
+    pub stretch: f64,
+    /// Idle-quirk head tilt in radians, before the facing flips its sign.
+    pub head_tilt: f64,
+    /// Wings: 0 folded, 1 fully spread.
+    pub spread: f64,
+    /// Eye and accent glow: 0 idle colour, 1 active.
+    pub glow: f64,
+    /// Lean into a peck: 0 upright, 1 at the bottom of the peck.
+    pub peck: f64,
+}
+
+/// How big a skin draws, in raven units facing right with the feet at the
+/// origin. The mode logic sizes flights and lane checks from this.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RavenMetrics {
+    /// How far the drawing reaches either side of the feet.
+    pub half_span: f64,
+    /// Tallest the drawing gets above the feet.
+    pub height: f64,
+    /// Beak tip, for effects that start there.
+    pub beak_tip: (f64, f64),
+}
+
+/// A way of drawing a raven. Draws at `pose.x, pose.y` in the current
+/// coordinate system, so a caller may translate, rotate and scale first.
+pub trait RavenSkin {
+    fn draw(&self, cr: &Context, pal: &Palette, pose: &RavenPose);
+    fn metrics(&self) -> RavenMetrics;
+}
