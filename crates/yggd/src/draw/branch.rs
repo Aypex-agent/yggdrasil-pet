@@ -46,6 +46,18 @@ impl Branch {
         Branch { w: 0.0, state: EventKind::Idle, lead: Actor::Huginn, t: 0.0 }
     }
 
+    /// Quantized look of the branch: state effects at whole-pixel steps.
+    pub fn pose_key(&self) -> [i32; 4] {
+        let w = self.w as i32;
+        let fx = match self.state {
+            EventKind::ToolExec => (0..PULSES).map(|k| pulse_pos(self.t, self.w, k).round() as i32).sum(),
+            EventKind::Complete if self.t < SWEEP_SECS => ((self.t / SWEEP_SECS) * (self.w + 90.0)).round() as i32,
+            EventKind::Error if self.t < FLICKER_SECS => 1 + flicker_on(self.t) as i32,
+            _ => 0,
+        };
+        [w, self.state as i32, self.lead as i32, fx]
+    }
+
     fn body(&self, cr: &Context, pal: &Palette) {
         let w = self.w;
         set_rgb(cr, pal.branch_body, 1.0);

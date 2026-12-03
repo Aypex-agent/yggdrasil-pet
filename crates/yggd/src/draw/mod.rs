@@ -32,6 +32,12 @@ pub trait SceneActor {
     fn is_animating(&self) -> bool;
 }
 
+/// Flight lanes are monitor x-ranges; the actors work in surface coordinates,
+/// and the surface sits at monitor-relative `surface_x`.
+pub fn lanes_to_surface(lanes: &[(i32, i32)], surface_x: i32) -> Vec<(i32, i32)> {
+    lanes.iter().map(|&(a, b)| (a - surface_x, b - surface_x)).collect()
+}
+
 pub struct Scene {
     branch: Branch,
     ravens: [Raven; 2],
@@ -55,6 +61,18 @@ impl Scene {
         for r in &self.ravens {
             r.draw(cr, pal);
         }
+    }
+
+    /// Quantized snapshot of everything drawn. Equal keys mean the next frame
+    /// would look the same, so the repaint can be skipped.
+    pub fn pose_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.branch.pose_key().hash(&mut h);
+        for r in &self.ravens {
+            r.pose_key().hash(&mut h);
+        }
+        h.finish()
     }
 
     pub fn is_animating(&self) -> bool {

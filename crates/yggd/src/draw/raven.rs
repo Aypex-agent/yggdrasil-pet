@@ -270,8 +270,7 @@ impl SceneActor for Raven {
     }
 
     fn draw(&self, cr: &Context, pal: &Palette) {
-        let breath = 1.0 + BREATH_AMP * (std::f64::consts::TAU * BREATH_HZ * self.clock).sin();
-        self.draw_at(cr, pal, breath + self.jitter);
+        self.draw_at(cr, pal, self.stretch());
     }
 
     fn is_animating(&self) -> bool {
@@ -299,6 +298,31 @@ fn blend<const N: usize>(a: &[(f64, f64); N], b: &[(f64, f64); N], t: f64) -> Ve
 }
 
 impl Raven {
+    /// Vertical scale from breathing and the error ruffle.
+    fn stretch(&self) -> f64 {
+        1.0 + BREATH_AMP * (std::f64::consts::TAU * BREATH_HZ * self.clock).sin() + self.jitter
+    }
+
+    /// Quantized pose: position in half pixels, breathing in half pixels of
+    /// height, glow in 1/16 steps. Equal keys draw identically.
+    pub fn pose_key(&self) -> [i32; 8] {
+        let tilt = if self.quirk_t >= 0.0 { (50.0 * (std::f64::consts::PI * self.quirk_t / QUIRK_SECS).sin()).round() as i32 } else { 0 };
+        let spread = match self.mode {
+            RavenMode::Fly | RavenMode::Flyby => (8.0 * (0.5 + 0.5 * (self.clock * 20.0).sin())).round() as i32,
+            _ => 0,
+        };
+        [
+            (self.x * 2.0).round() as i32,
+            (self.y * 2.0).round() as i32,
+            self.facing as i32,
+            (self.glow * 16.0).round() as i32,
+            ((self.stretch() - 1.0) * HEIGHT_PX * 2.0).round() as i32,
+            tilt,
+            spread,
+            self.mode as i32,
+        ]
+    }
+
     /// Draw at the raven's own position with `scale` as the vertical stretch
     /// (breath, ruffle). Summons reuse this at other positions and sizes.
     pub fn draw_at(&self, cr: &Context, pal: &Palette, scale: f64) {
@@ -386,6 +410,22 @@ mod tests {
         assert!(Raven::may_enter_bar(150.0, &lanes));
         assert!(Raven::may_enter_bar(450.0, &lanes));
         assert!(!Raven::may_enter_bar(150.0, &[]));
+    }
+
+    #[test]
+    fn lanes_are_monitor_coordinates() {
+        // Surface at monitor x=500, lane (600,700) on the monitor.
+        let lanes = crate::draw::lanes_to_surface(&[(600, 700)], 500);
+        assert!(Raven::may_enter_bar(150.0, &lanes));
+        assert!(!Raven::may_enter_bar(50.0, &lanes));
+    }
+
+    #[test]
+    fn idle_pose_is_stable_between_breaths() {
+        let mut r = Raven::new(Actor::Huginn);
+        let k = r.pose_key();
+        r.clock += 0.01;
+        assert_eq!(r.pose_key(), k, "a sub-half-pixel breath must not change the pose");
     }
 
     #[test]

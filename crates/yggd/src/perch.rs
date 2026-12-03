@@ -14,7 +14,7 @@ use ygg_core::palette::{Palette, Rgb};
 use ygg_core::protocol::{Actor, EventKind};
 use ygg_core::session::PerchView;
 
-use crate::draw::{Scene, SceneState};
+use crate::draw::{Scene, SceneState, lanes_to_surface};
 
 /// Height of the branch strip at the bottom of the band, and the headroom above it.
 const BAND_H: i32 = 96;
@@ -85,6 +85,7 @@ struct Inner {
     changed_at: Instant,
     anim_tick: Option<TickCallbackId>,
     last_frame: Option<i64>,
+    last_pose: u64,
 }
 
 /// A hand-over of attention counts as a change; the same state is not.
@@ -157,6 +158,7 @@ impl Perch {
             changed_at: Instant::now(),
             anim_tick: None,
             last_frame: None,
+            last_pose: 0,
         }));
         let st = inner.clone();
         area.set_draw_func(move |_, cr, w, h| draw(&st.borrow(), cr, w, h));
@@ -284,12 +286,18 @@ impl Perch {
                 focused_on_attention: view.state == EventKind::Attention,
                 t: i.changed_at.elapsed().as_secs_f64(),
                 band: Rect { x: 0, y: g.band_y, w: g.rect.w, h: BAND_H },
-                lanes: i.lanes.clone(),
+                lanes: lanes_to_surface(&i.lanes, g.rect.x),
                 view,
             };
             i.scene.update(dt, &state);
+            // Repaint only when the drawn pose really changed.
+            let pose = i.scene.pose_key();
+            let dirty = pose != i.last_pose;
+            i.last_pose = pose;
             drop(i);
-            this.area.queue_draw();
+            if dirty {
+                this.area.queue_draw();
+            }
             gtk::glib::ControlFlow::Continue
         });
         self.inner.borrow_mut().anim_tick = Some(id);
@@ -364,7 +372,8 @@ fn draw(i: &Inner, cr: &gtk::cairo::Context, w: i32, h: i32) {
     }
     // Flight lanes over the headroom above the band (empty config = whole width).
     rgb(cr, p.huginn_active, 0.18);
-    let lanes: Vec<(i32, i32)> = if i.lanes.is_empty() { vec![(0, w)] } else { i.lanes.clone() };
+    let lanes: Vec<(i32, i32)> =
+        if i.lanes.is_empty() { vec![(0, w)] } else { lanes_to_surface(&i.lanes, g.rect.x) };
     for (a, b) in lanes {
         cr.rectangle(a as f64, 0.0, (b - a).max(0) as f64, band_y as f64);
         let _ = cr.fill();
