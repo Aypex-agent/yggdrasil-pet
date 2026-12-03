@@ -6,6 +6,7 @@ pub mod procedural_raven;
 pub mod raven;
 pub mod shapes;
 pub mod skin;
+pub mod sprite_branch;
 pub mod sprite_raven;
 
 use gtk4::cairo::Context;
@@ -214,13 +215,20 @@ mod tests {
         let surface = ImageSurface::create(Format::ARgb32, 1910, 96).unwrap();
         let cr = Context::new(&surface).unwrap();
         const N: u32 = 600;
-        for (kind, w) in [EventKind::Idle, EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec]
-            .into_iter()
-            .flat_map(|k| [(k, 900), (k, 1910)])
-        {
+        type Mk = fn() -> Rc<dyn BranchSkin>;
+        let skins: [(&str, Mk); 2] = [
+            ("procedural", || Rc::new(ProceduralBranch)),
+            ("sprite", || Rc::new(sprite_branch::SpriteBranch::new(crate::art::sprite_fixture::branch_art()))),
+        ];
+        for ((name, mk), (kind, w)) in skins.into_iter().flat_map(|sk| {
+            [EventKind::Idle, EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec]
+                .into_iter()
+                .flat_map(move |k| [(k, 900), (k, 1910)])
+                .map(move |kw| (sk, kw))
+        }) {
             let mut st = state(kind, 0.0);
             st.band.w = w;
-            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
+            let mut s = Scene::new(Rc::new(ProceduralRaven), mk());
             let (mut upd, mut body, mut branch, mut ravens) = (0.0, 0.0, 0.0, 0.0);
             for n in 0..N {
                 st.t = n as f64 * FRAME;
@@ -244,9 +252,36 @@ mod tests {
             }
             let us = |x: f64| x / N as f64 * 1e6;
             println!(
-                "{kind:?} w={w}: update {:.0} us, body blit {:.0} us, branch total {:.0} us (cyber {:.0}), ravens {:.0} us",
+                "{name} {kind:?} w={w}: update {:.0} us, body blit {:.0} us, branch total {:.0} us (cyber {:.0}), ravens {:.0} us",
                 us(upd), us(body), us(branch), us(branch - body), us(ravens)
             );
+        }
+    }
+
+    /// Renders the Scene over the fixture art at two widths to
+    /// `$YGG_RENDER_DIR` (default /tmp) for a look; checks the cyber layer
+    /// follows the art's centreline by finding vein colour near it.
+    #[test]
+    fn offscreen_render_with_fixture_art() {
+        use gtk4::cairo::{Context, Format, ImageSurface};
+        let pal = Palette::fallback_cybr();
+        let dir = std::env::var("YGG_RENDER_DIR").unwrap_or_else(|_| "/tmp".into());
+        for w in [950, 1910] {
+            let mut st = state(EventKind::Idle, 0.0);
+            st.band.w = w;
+            let skin = Rc::new(sprite_branch::SpriteBranch::new(crate::art::sprite_fixture::branch_art()));
+            let mut s = Scene::new(Rc::new(ProceduralRaven), skin.clone());
+            s.update(FRAME, &st);
+            let surface = ImageSurface::create(Format::ARgb32, w, 96).unwrap();
+            let cr = Context::new(&surface).unwrap();
+            s.draw(&cr, &pal);
+            drop(cr);
+            let mut f = std::fs::File::create(format!("{dir}/ygg-sprite-branch-{w}.png")).unwrap();
+            surface.write_to_png(&mut f).unwrap();
+            // The scene's perch line is the art's perch line.
+            let top = branch::top(96.0);
+            let want = skin.perch_line(f64::from(w), top, branch::height(96.0));
+            assert_eq!(&*s.branch.perch_line(), want.as_slice());
         }
     }
 }

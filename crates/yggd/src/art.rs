@@ -28,15 +28,15 @@ pub struct Part {
     pub accent_mask: Option<ImageSurface>,
 }
 
-#[allow(dead_code)] // read by the sprite branch skin (next task)
 pub struct Slice {
     pub image: ImageSurface,
     pub centreline: Vec<(f64, f64)>,
     pub perch: Vec<(f64, f64)>,
 }
 
-#[allow(dead_code)] // read by the sprite branch skin (next task)
 pub struct BranchArt {
+    /// Validated but not yet read: the band fixes the branch at its bottom half.
+    #[allow(dead_code)]
     pub height: f64,
     pub tip: Slice,
     pub middle: Slice,
@@ -213,6 +213,7 @@ fn load_slice(dir: &Path, name: &str, v: Option<&Value>) -> Res<Slice> {
     let v = v.ok_or(format!("branch.{name}: missing"))?;
     let file = v.get("file").and_then(Value::as_str).ok_or(format!("branch.{name}: no file"))?;
     let image = load_png(dir, file)?;
+    require_alpha(file, &image)?;
     let w = f64::from(image.width());
     let centreline = polyline(v.get("centreline"), &format!("branch.{name}.centreline"), w)?;
     let perch = polyline(v.get("perch"), &format!("branch.{name}.perch"), w)?;
@@ -267,6 +268,39 @@ pub(crate) mod sprite_fixture {
         }
         drop(cx);
         s.write_to_png(&mut File::create(path).unwrap()).unwrap();
+    }
+
+    pub const TIP_W: i32 = 40;
+    pub const MID_W: i32 = 100;
+    pub const BASE_W: i32 = 60;
+    pub const TIP: (u8, u8, u8) = (200, 40, 40);
+    pub const MIDDLE: (u8, u8, u8) = (40, 200, 40);
+    pub const BASE: (u8, u8, u8) = (40, 40, 200);
+
+    fn solid_surface(w: i32, h: i32, c: (u8, u8, u8)) -> ImageSurface {
+        let s = ImageSurface::create(Format::ARgb32, w, h).unwrap();
+        let cx = Context::new(&s).unwrap();
+        cx.set_source_rgb(f64::from(c.0) / 255.0, f64::from(c.1) / 255.0, f64::from(c.2) / 255.0);
+        cx.paint().unwrap();
+        drop(cx);
+        s
+    }
+
+    /// A three-slice branch with known widths (40, 100, 60), solid colours
+    /// and seamless polylines. Tip and middle images are 30 tall, the base 70
+    /// (it rises above the 48 px branch). Polyline y is from the image bottom.
+    pub fn branch_art() -> BranchArt {
+        let slice = |w, h, c, centre: [(f64, f64); 2], perch: [(f64, f64); 2]| Slice {
+            image: solid_surface(w, h, c),
+            centreline: centre.to_vec(),
+            perch: perch.to_vec(),
+        };
+        BranchArt {
+            height: 48.0,
+            tip: slice(TIP_W, 30, TIP, [(0.0, -22.0), (40.0, -24.0)], [(0.0, -30.0), (40.0, -30.0)]),
+            middle: slice(MID_W, 30, MIDDLE, [(0.0, -24.0), (100.0, -24.0)], [(0.0, -30.0), (100.0, -30.0)]),
+            base: slice(BASE_W, 70, BASE, [(0.0, -24.0), (60.0, -30.0)], [(0.0, -30.0), (60.0, -66.0)]),
+        }
     }
 
     /// Writes the raven half (no branch). Feet at the origin, facing right:
@@ -411,6 +445,16 @@ mod tests {
         let (r, b) = load_art(t.path());
         assert!(r.is_none());
         assert!(b.is_some());
+    }
+
+    #[test]
+    fn slice_image_without_alpha_rejects_the_branch_half() {
+        let t = tempfile::tempdir().unwrap();
+        write_fixture(t.path());
+        rgb_png(&t.path().join("branch/middle.png"), 40, 30);
+        let (r, b) = load_art(t.path());
+        assert!(r.is_some());
+        assert!(b.is_none());
     }
 
     #[test]

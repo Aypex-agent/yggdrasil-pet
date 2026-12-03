@@ -26,7 +26,8 @@ use ygg_core::session::{PerchView, SessionStore, WindowRef};
 
 use draw::procedural_branch::ProceduralBranch;
 use draw::procedural_raven::ProceduralRaven;
-use draw::skin::RavenSkin;
+use draw::skin::{BranchSkin, RavenSkin};
+use draw::sprite_branch::SpriteBranch;
 use draw::sprite_raven::SpriteRaven;
 use perch::Perch;
 use tracker::{TrackerState, TrackerUpdate};
@@ -222,7 +223,7 @@ fn main() -> glib::ExitCode {
         if let Some(w) = art::config_art_dir_warning(&config) {
             eprintln!("{w}");
         }
-        let (raven_art, _branch_art) = match art::art_dir(&config) {
+        let (raven_art, branch_art) = match art::art_dir(&config) {
             Some(dir) => {
                 let (raven, branch) = art::load_art(&dir);
                 eprintln!(
@@ -243,7 +244,11 @@ fn main() -> glib::ExitCode {
             Some(art) => Rc::new(SpriteRaven::new(art)),
             None => Rc::new(ProceduralRaven),
         };
-        let perch = Perch::new(app, raven_skin.clone(), Rc::new(ProceduralBranch));
+        let branch_skin: Rc<dyn BranchSkin> = match branch_art {
+            Some(art) => Rc::new(SpriteBranch::new(art)),
+            None => Rc::new(ProceduralBranch),
+        };
+        let perch = Perch::new(app, raven_skin.clone(), branch_skin);
         perch.set_config(&config, debug);
         let store = SessionStore::new(
             Duration::from_secs(config.stale_thinking_s.into()),
