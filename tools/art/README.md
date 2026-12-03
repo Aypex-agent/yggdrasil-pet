@@ -18,8 +18,11 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
 - `reduce --scale S [--palette tools/art/palette.json] IN_DIR OUT_DIR`: one box
   downscale, alpha cut at 128, nearest-colour quantise to the palette (no
   dithering). The reserved `eye` / `accent` colours become `*_eye.png` /
-  `*_accent.png` masks and are painted `dark` in the sprite. Pixels near the
-  cutout key are never taken for a reserved colour.
+  `*_accent.png` masks and are painted `dark` in the sprite: a pixel is masked
+  when a quarter of it is the reserved colour, and a blob of 4+ source pixels
+  that no pixel covers that well (an eye split over a cell corner) keeps one
+  mask pixel where it covers most. Pixels near the cutout key are never taken
+  for a reserved colour.
 - `branch --cuts TIP_END,BASE_START --height 48 [--force] IN OUT_DIR`: slices the
   reduced branch, writes `seam_check.png` (middle tiled 3x) and `branch.json`
   (slices, perch and centreline). Fails (without `--force`) if the middle's first

@@ -90,3 +90,46 @@ def test_reduce_near_key_is_not_an_eye(tmp_path):
     reduce_dir(d, out, 0.5, PAL)
     eye = np.array(Image.open(out / "p_eye.png"))
     assert (eye[..., 3] == 255).sum() == 0
+
+
+def split_eye(tmp_path, scale_in, mask):
+    a = np.zeros((64, 64, 4), dtype=np.uint8)
+    a[:] = (76, 80, 94, 255)  # plume_mid
+    a[mask] = (255, 0, 64, 255)
+    d = tmp_path / "in"
+    d.mkdir()
+    Image.fromarray(a, "RGBA").save(d / "p.png")
+    out = tmp_path / "out"
+    reduce_dir(d, out, scale_in, PAL)
+    return np.array(Image.open(out / "p.png")), np.array(Image.open(out / "p_eye.png"))
+
+
+def test_reduce_round_eye_split_over_four_cells_survives(tmp_path):
+    # A ~15 px round eye centred on the corner of four 16x16 cells (the
+    # pipeline's 1/16 scale): each cell gets under a quarter of it.
+    yy, xx = np.mgrid[0:64, 0:64]
+    disc = (yy + 0.5 - 32) ** 2 + (xx + 0.5 - 32) ** 2 <= 7.5**2
+    sprite, eye = split_eye(tmp_path, 1 / 16, disc)
+    on = np.argwhere(eye[..., 3] == 255)
+    assert len(on) == 1
+    y, x = on[0]
+    assert (y, x) in {(1, 1), (1, 2), (2, 1), (2, 2)}
+    assert tuple(sprite[y, x]) == (3, 4, 8, 255)
+
+
+def test_reduce_small_eye_split_over_four_cells_survives(tmp_path):
+    # 6x6 eye centred on a 4-cell corner at 1/8: 9/64 of each cell.
+    m = np.zeros((64, 64), dtype=bool)
+    m[13:19, 13:19] = True
+    sprite, eye = split_eye(tmp_path, 0.125, m)
+    on = np.argwhere(eye[..., 3] == 255)
+    assert len(on) == 1
+    assert tuple(on[0]) in {(1, 1), (1, 2), (2, 1), (2, 2)}
+
+
+def test_reduce_split_speck_below_minimum_is_dropped(tmp_path):
+    # 3 px is under MIN_MASK_COMPONENT_PX: noise, not an eye.
+    m = np.zeros((64, 64), dtype=bool)
+    m[15, 15] = m[15, 16] = m[16, 15] = True
+    _, eye = split_eye(tmp_path, 0.125, m)
+    assert (eye[..., 3] == 255).sum() == 0

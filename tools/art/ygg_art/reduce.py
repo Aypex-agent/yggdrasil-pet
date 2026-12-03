@@ -6,11 +6,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .common import load_palette, near_key
+from .common import label, load_palette, near_key
 
 ALPHA_CUT = 128
 # Fraction of a downscaled pixel the reserved colour must cover to become a mask pixel.
 MASK_COVERAGE = 0.25
+# A reserved-colour blob smaller than this (source px) is noise; a bigger one
+# that no downscaled pixel covers enough (an eye split over a cell corner)
+# still keeps one mask pixel.
+MIN_MASK_COMPONENT_PX = 4
 
 
 def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image, Image.Image, Image.Image]:
@@ -34,13 +38,31 @@ def reduce_image(img: Image.Image, scale: float, pal: list) -> tuple[Image.Image
     # though the key's nearest palette entry is `eye`.
     src_opaque = (src[..., 3] >= ALPHA_CUT) & ~near_key(src)
 
-    def coverage(name: str) -> np.ndarray:
-        m = (src_opaque & (src_idx == names.index(name))).astype(np.float32)
-        return np.array(Image.fromarray(m, "F").resize(size, Image.BOX))
+    def shrink(m: np.ndarray) -> np.ndarray:
+        return np.array(Image.fromarray(m.astype(np.float32), "F").resize(size, Image.BOX))
 
-    cov_eye, cov_accent = coverage("eye"), coverage("accent")
+    src_eye = src_opaque & (src_idx == names.index("eye"))
+    src_accent = src_opaque & (src_idx == names.index("accent"))
+    cov_eye, cov_accent = shrink(src_eye), shrink(src_accent)
     eye = opaque & (cov_eye >= MASK_COVERAGE) & (cov_eye >= cov_accent)
     accent = opaque & (cov_accent >= MASK_COVERAGE) & (cov_accent > cov_eye)
+
+    def rescue(src_mask: np.ndarray, mine: np.ndarray, other: np.ndarray) -> None:
+        """One mask pixel for each blob no downscaled pixel covers enough."""
+        lab, n = label(src_mask, eight=True)
+        for c in range(1, n + 1):
+            blob = lab == c
+            if int(blob.sum()) < MIN_MASK_COMPONENT_PX:
+                continue
+            cov = shrink(blob)
+            if (cov >= MASK_COVERAGE).any():
+                continue
+            y, x = np.unravel_index(int(cov.argmax()), cov.shape)
+            if opaque[y, x] and not other[y, x]:
+                mine[y, x] = True
+
+    rescue(src_eye, eye, accent)
+    rescue(src_accent, accent, eye)
 
     idx = nearest(small)
     # Blended pixels must not fall back to a reserved colour in the sprite.
