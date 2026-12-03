@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, LayerShell};
+use gtk4_layer_shell::{Edge, Layer, LayerShell};
 use ygg_core::geometry::Corner;
 use ygg_core::hypr::Monitor;
 use ygg_core::palette::Palette;
@@ -204,7 +204,8 @@ pub fn play(app: &gtk::Application, monitor: &Monitor, corner: Corner, kind: Cue
     LAST_ID.set(id);
     PLAYING.set(Some(id));
 
-    let window = overlay_window(app, "yggdrasil-summons", "yggd-summons");
+    // Overlay, so the summons shows over fullscreen games too.
+    let window = overlay_window(app, "yggdrasil-summons", "yggd-summons", Layer::Overlay);
     for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
         window.set_anchor(e, true);
     }

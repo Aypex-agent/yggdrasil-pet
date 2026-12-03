@@ -50,7 +50,7 @@ It must be agent-agnostic. Claude Code comes first, but local agents (Hermes, Pi
 - Layer surfaces seen through `hyprctl layers`:
   - `omarchy-bar` is on layer 2 (top), and `omarchy-dock` is on layer 2 at x 0–207.
   - `omarchy-notifications` is on layer 3 (overlay), covering x 1524–1920.
-  - Our Overlay surfaces sit above the bar. Notifications share their layer.
+  - The perch sits on the `Top` layer, with the bar, so toasts on `Overlay` draw over the branch (amended 2026-12-03: on a shared layer the branch covered toasts). The summons stays on `Overlay`.
 - Window border is 1 px and `gaps_out` is 4. Hyprland's `at`/`size` are global layout coordinates, and the bar's reserved 30 px is already counted in them (a tiled window reports `at.y = 35`).
 
 ## Approaches considered
@@ -139,7 +139,7 @@ Unknown fields are ignored and unknown events are logged and dropped, so the sch
   - The window's band runs from `at.y` to `at.y + pad` (pad = 96 by default). For a tiled window that is y 35 to 131:
     - headroom y 35–91;
     - branch y 91–131.
-  - The surface is one layer-shell surface on the `Overlay` layer, anchored top-left, with an empty input region and no keyboard interactivity.
+  - The surface is one layer-shell surface on the `Top` layer (so notification toasts draw over it), anchored top-left, with an empty input region and no keyboard interactivity.
   - Margins: left = `at.x` minus the monitor's x; top = 0.
   - Size: width = `size.x`, height = `at.y + pad` minus the monitor's y. It therefore starts at the top of the monitor and also covers the bar and the gap.
   - The drawing origin is shifted so that band y=0 is `at.y`.

@@ -169,7 +169,12 @@ fn install_overlay_css() {
 
 /// A click-through, transparent, keyboard-less overlay layer surface that
 /// reserves no space. The caller sets anchors, size and monitor.
-pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class: &str) -> gtk::ApplicationWindow {
+pub(crate) fn overlay_window(
+    app: &gtk::Application,
+    namespace: &str,
+    css_class: &str,
+    layer: Layer,
+) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.add_css_class(css_class);
     window.add_css_class(OVERLAY_CSS_CLASS);
@@ -177,7 +182,7 @@ pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class:
     window.set_decorated(false);
     window.set_focusable(false);
     window.init_layer_shell();
-    window.set_layer(Layer::Overlay);
+    window.set_layer(layer);
     window.set_namespace(Some(namespace));
     window.set_keyboard_mode(KeyboardMode::None);
     window.set_exclusive_zone(-1);
@@ -191,7 +196,9 @@ pub(crate) fn overlay_window(app: &gtk::Application, namespace: &str, css_class:
 
 impl Perch {
     pub fn new(app: &gtk::Application) -> Perch {
-        let window = overlay_window(app, "yggdrasil-perch", "yggd-perch");
+        // Top, not Overlay: notification toasts live on Overlay and must draw
+        // over the branch. The perch hides for fullscreen windows anyway.
+        let window = overlay_window(app, "yggdrasil-perch", "yggd-perch", Layer::Top);
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Left, true);
         window.set_default_size(1, 1);
