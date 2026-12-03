@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
-use gtk::TickCallbackId;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use ygg_core::config::Config;
 use ygg_core::geometry::Rect;
@@ -52,6 +51,25 @@ pub(crate) fn frame_due(last: Option<i64>, now: i64, fps: u32) -> bool {
         None => true,
         Some(last) => now - last >= 1_000_000 / fps.max(1) as i64 - 2_000,
     }
+}
+
+/// When the next moving frame is due (µs) after one drawn at `now` for a
+/// rate of `fps`: a period after the previous due time, so timer rounding does
+/// not drift the rate, unless that is already past (a late frame).
+pub(crate) fn next_due(prev_due: Option<i64>, now: i64, fps: u32) -> i64 {
+    let fps = i64::from(fps.max(1));
+    let period = (1_000_000 + fps / 2) / fps;
+    match prev_due.map(|d| d + period) {
+        Some(d) if d > now => d,
+        _ => now + period,
+    }
+}
+
+/// How long a timer armed at `now` waits for `due` (µs): rounded up to the
+/// whole milliseconds glib timers count in, never early.
+pub(crate) fn wait_until(due: i64, now: i64) -> Duration {
+    let us = (due - now).max(0) as u64;
+    Duration::from_millis(us.div_ceil(1000))
 }
 
 fn lerp(a: i32, b: i32, t: f64) -> i32 {
@@ -106,9 +124,12 @@ struct Inner {
     fps_idle: u32,
     /// The renderer's own clock: when the state or lead last changed.
     changed_at: Instant,
-    /// The frame-clock tick, while something moves.
-    anim_tick: Option<TickCallbackId>,
-    /// The wake-up timer, while the scene is still and the tick is off.
+    /// The frame timer, while something moves.
+    pace: Option<gtk::glib::SourceId>,
+    /// When the next moving frame is due (µs, monotonic clock).
+    next_due: Option<i64>,
+    /// The wake-up timer, while the scene is still (or a frame is not yet
+    /// due) and the frame timer is off.
     sleep: Option<gtk::glib::SourceId>,
     /// The scene state of the frame before a sleep. The first frame after it
     /// first advances the scene through the sleep with this, so its clocks
@@ -116,6 +137,29 @@ struct Inner {
     slept_on: Option<SceneState>,
     last_frame: Option<i64>,
     last_pose: u64,
+    /// `YGG_FRAME_STATS` set: frame() calls and repaints, logged each second.
+    stats: Option<FrameStats>,
+}
+
+/// Frame-rate counters for `YGG_FRAME_STATS`: how often the animation woke
+/// (`frame()` calls) against how often it repainted.
+struct FrameStats {
+    since: Instant,
+    calls: u32,
+    draws: u32,
+}
+
+impl FrameStats {
+    /// Count one `frame()` call; once a second, log and reset.
+    fn count(&mut self, drew: bool) {
+        self.calls += 1;
+        self.draws += u32::from(drew);
+        let secs = self.since.elapsed().as_secs_f64();
+        if secs >= 1.0 {
+            eprintln!("yggd: frame stats: {:.0} frame() calls/s, {:.0} draws/s", self.calls as f64 / secs, self.draws as f64 / secs);
+            *self = FrameStats { since: Instant::now(), calls: 0, draws: 0 };
+        }
+    }
 }
 
 /// A hand-over of attention counts as a change; the same state is not.
@@ -225,11 +269,14 @@ impl Perch {
             fps_active: Config::default().fps_active,
             fps_idle: Config::default().fps_idle,
             changed_at: Instant::now(),
-            anim_tick: None,
+            pace: None,
+            next_due: None,
             sleep: None,
             slept_on: None,
             last_frame: None,
             last_pose: 0,
+            stats: std::env::var_os("YGG_FRAME_STATS")
+                .map(|_| FrameStats { since: Instant::now(), calls: 0, draws: 0 }),
         }));
         let st = inner.clone();
         area.set_draw_func(move |_, cr, w, h| draw(&st.borrow(), cr, w, h));
@@ -285,11 +332,12 @@ impl Perch {
             i.anim = None;
             i.last_frame = None;
             i.slept_on = None;
-            let id = i.anim_tick.take();
+            i.next_due = None;
+            let pace = i.pace.take();
             let sleep = i.sleep.take();
             drop(i);
-            if let Some(id) = id {
-                id.remove();
+            if let Some(p) = pace {
+                p.remove();
             }
             if let Some(s) = sleep {
                 s.remove();
@@ -331,66 +379,88 @@ impl Perch {
         self.wake();
     }
 
-    /// Keep the scene animating while the perch is visible: ticking, or
+    /// Keep the scene animating while the perch is visible: pacing, or
     /// asleep until its next pose change.
     fn ensure_anim(&self) {
         let i = self.inner.borrow();
-        if i.anim_tick.is_some() || i.sleep.is_some() {
+        if i.pace.is_some() || i.sleep.is_some() {
             return;
         }
         drop(i);
-        self.start_anim_tick();
+        self.start_pacing(Duration::ZERO);
     }
 
-    /// Something changed: end any sleep and tick from the next frame.
+    /// Something changed: end any sleep and run a frame now.
     fn wake(&self) {
         let sleep = self.inner.borrow_mut().sleep.take();
         if let Some(s) = sleep {
             s.remove();
         }
-        if self.inner.borrow().anim_tick.is_none() {
-            self.start_anim_tick();
+        if self.inner.borrow().pace.is_none() {
+            self.start_pacing(Duration::ZERO);
         }
     }
 
-    /// Tick on the frame clock while anything moves. Frames are thinned to
+    /// Run a frame after `delay` and carry on as it says. While anything
+    /// moves, each frame arms a timer for the next at the frame rate:
     /// `fps_idle` when idle, `TOOL_EXEC_FPS` for ToolExec and `fps_active`
-    /// otherwise. Once the scene is still, the tick is removed and a timer
-    /// wakes it at the next pose change, so an idle perch does not keep the
-    /// frame clock running at the display rate.
-    fn start_anim_tick(&self) {
+    /// otherwise. A timer, not the frame clock: the frame clock wakes at the
+    /// display rate (165 Hz here) and most of those wakes drew nothing. Once
+    /// the scene is still, `sleep_for` wakes it at the next pose change.
+    fn start_pacing(&self, delay: Duration) {
         let this = self.clone();
-        let id = self.window.add_tick_callback(move |_, clock| match this.frame(clock.frame_time()) {
-            None => gtk::glib::ControlFlow::Continue,
-            Some(d) => {
-                this.inner.borrow_mut().anim_tick = None;
-                this.sleep_for(d);
-                gtk::glib::ControlFlow::Break
-            }
+        let id = gtk::glib::timeout_add_local_once(delay, move || {
+            this.inner.borrow_mut().pace = None;
+            this.carry_on(this.frame(gtk::glib::monotonic_time()));
         });
-        self.inner.borrow_mut().anim_tick = Some(id);
+        self.inner.borrow_mut().pace = Some(id);
     }
 
-    /// Sleep `d`, then run a frame and tick or sleep again as it says.
+    /// After a frame: pace on to the next while moving (`None`), else sleep.
+    fn carry_on(&self, next: Option<Duration>) {
+        match next {
+            None => {
+                let due = self.inner.borrow().next_due;
+                let now = gtk::glib::monotonic_time();
+                self.start_pacing(wait_until(due.unwrap_or(now), now));
+            }
+            Some(d) => self.sleep_for(d),
+        }
+    }
+
+    /// Sleep `d`, then run a frame and pace or sleep again as it says.
     fn sleep_for(&self, d: Duration) {
         let this = self.clone();
         let id = gtk::glib::timeout_add_local_once(d + WAKE_MARGIN, move || {
             this.inner.borrow_mut().sleep = None;
-            match this.frame(gtk::glib::monotonic_time()) {
-                None => this.start_anim_tick(),
-                Some(d) => this.sleep_for(d),
-            }
+            this.carry_on(this.frame(gtk::glib::monotonic_time()));
         });
         self.inner.borrow_mut().sleep = Some(id);
     }
 
+    /// The frame rate for `view` now.
+    fn pace_fps(i: &Inner, view: &PerchView) -> u32 {
+        let calm = view.state == EventKind::Idle && !i.scene.is_animating();
+        match view.state {
+            _ if calm => i.fps_idle,
+            EventKind::ToolExec => i.fps_active.min(TOOL_EXEC_FPS),
+            _ => i.fps_active,
+        }
+    }
+
     /// One animation frame at `now` (µs, monotonic clock): advance the scene
     /// and repaint if its pose changed. Returns how long the scene can sleep
-    /// before the next pose change, or `None` to keep ticking.
+    /// before the next pose change (or until a frame is due, if called
+    /// early), or `None` while it moves: the next frame is at `next_due`.
     fn frame(&self, now: i64) -> Option<Duration> {
         let mut i = self.inner.borrow_mut();
         let (Some(g), Some(view)) = (i.shown, i.view.clone()) else {
+            // Nothing to draw yet: look again at the idle rate.
             i.last_frame = None;
+            i.next_due = Some(next_due(None, now, i.fps_idle));
+            if let Some(st) = i.stats.as_mut() {
+                st.count(false);
+            }
             return None;
         };
         let elapsed = i.last_frame.map_or(0.0, |last| (now - last).max(0) as f64 / 1e6);
@@ -401,14 +471,15 @@ impl Perch {
                 0.0
             }
             None => {
-                let calm = view.state == EventKind::Idle && !i.scene.is_animating();
-                let fps = match view.state {
-                    _ if calm => i.fps_idle,
-                    EventKind::ToolExec => i.fps_active.min(TOOL_EXEC_FPS),
-                    _ => i.fps_active,
-                };
+                let fps = Self::pace_fps(&i, &view);
                 if !frame_due(i.last_frame, now, fps) {
-                    return None;
+                    if let Some(st) = i.stats.as_mut() {
+                        st.count(false);
+                    }
+                    // Woken early (a view change): wait out the rest.
+                    let period = 1_000_000 / i64::from(fps.max(1));
+                    let left = i.last_frame.map_or(0, |last| last + period - 2_000 - now);
+                    return Some(Duration::from_micros(left.max(0) as u64));
                 }
                 elapsed.min(0.1)
             }
@@ -427,10 +498,16 @@ impl Perch {
         let pose = i.scene.pose_key();
         let dirty = pose != i.last_pose;
         i.last_pose = pose;
+        if let Some(st) = i.stats.as_mut() {
+            st.count(dirty);
+        }
         // Sleep only while still and not easing to a new place.
         let next = if i.anim.is_some() { None } else { i.scene.next_change() };
         if next.is_some() {
             i.slept_on = Some(state);
+        } else {
+            let fps = Self::pace_fps(&i, &state.view);
+            i.next_due = Some(next_due(i.next_due, now, fps));
         }
         drop(i);
         if dirty {
@@ -622,6 +699,47 @@ mod tests {
             }
         }
         assert_eq!(n, 60);
+    }
+
+    /// Frames drawn in one second when each moving frame arms a timer for
+    /// the next (`next_due`, `wait_until`) and the timer fires `late_us` late;
+    /// every wake must pass `frame_due`, so none is wasted.
+    fn timer_paced_frames(fps: u32, late_us: i64) -> u32 {
+        let (mut now, mut due, mut last, mut n) = (0i64, None, None, 0);
+        while now < 1_000_000 {
+            assert!(frame_due(last, now, fps), "{fps} fps: woke at {now} before the frame was due");
+            last = Some(now);
+            n += 1;
+            let d = next_due(due, now, fps);
+            due = Some(d);
+            let wait = wait_until(d, now);
+            assert_eq!(wait.subsec_micros() % 1000, 0, "glib timers are whole milliseconds");
+            now += wait.as_micros() as i64 + late_us;
+        }
+        n
+    }
+
+    #[test]
+    fn timer_pacing_keeps_the_rate() {
+        for fps in [30, 60, 24, 144] {
+            for late in [0, 150, 900] {
+                let n = timer_paced_frames(fps, late);
+                assert!((fps - 1..=fps).contains(&n), "{fps} fps, {late} us late: {n} frames");
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_frame_restarts_the_timeline() {
+        // Due at 16 667 but drawn at 50 000: the next is a period from now, not
+        // a burst to catch up.
+        assert_eq!(next_due(Some(16_667), 50_000, 60), 66_667);
+        assert_eq!(next_due(None, 1_000, 60), 17_667);
+        assert_eq!(next_due(Some(16_667), 17_000, 60), 33_334);
+        // Waits round up to whole milliseconds; a due time already past is now.
+        assert_eq!(wait_until(17_667, 1_000), Duration::from_millis(17));
+        assert_eq!(wait_until(17_001, 1_000), Duration::from_millis(17));
+        assert_eq!(wait_until(500, 1_000), Duration::ZERO);
     }
 
     #[test]
