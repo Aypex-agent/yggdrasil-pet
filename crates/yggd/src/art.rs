@@ -225,12 +225,18 @@ fn load_branch(dir: &Path, v: &Value) -> Res<BranchArt> {
     if !(1.0..=96.0).contains(&height) {
         return Err(format!("branch.height {height} outside 1..=96"));
     }
-    Ok(BranchArt {
-        height,
-        tip: load_slice(dir, "tip", v.get("tip"))?,
-        middle: load_slice(dir, "middle", v.get("middle"))?,
-        base: load_slice(dir, "base", v.get("base"))?,
-    })
+    let tip = load_slice(dir, "tip", v.get("tip"))?;
+    let middle = load_slice(dir, "middle", v.get("middle"))?;
+    let base = load_slice(dir, "base", v.get("base"))?;
+    // The layout always ends the branch's left in a tip, so it must cover a tile.
+    if tip.image.width() < middle.image.width() {
+        return Err(format!(
+            "branch.tip: tip ({} px) is narrower than the middle ({} px); the tip must be at least as wide",
+            tip.image.width(),
+            middle.image.width()
+        ));
+    }
+    Ok(BranchArt { height, tip, middle, base })
 }
 
 /// A tiny raven art set with known solid colours, for the sprite skin's tests.
@@ -270,7 +276,7 @@ pub(crate) mod sprite_fixture {
         s.write_to_png(&mut File::create(path).unwrap()).unwrap();
     }
 
-    pub const TIP_W: i32 = 40;
+    pub const TIP_W: i32 = 130;
     pub const MID_W: i32 = 100;
     pub const BASE_W: i32 = 60;
     pub const TIP: (u8, u8, u8) = (200, 40, 40);
@@ -286,7 +292,7 @@ pub(crate) mod sprite_fixture {
         s
     }
 
-    /// A three-slice branch with known widths (40, 100, 60), solid colours
+    /// A three-slice branch with known widths (130, 100, 60), solid colours
     /// and seamless polylines. Tip and middle images are 30 tall, the base 70
     /// (it rises above the 48 px branch). Polyline y is from the image bottom.
     pub fn branch_art() -> BranchArt {
@@ -297,7 +303,7 @@ pub(crate) mod sprite_fixture {
         };
         BranchArt {
             height: 48.0,
-            tip: slice(TIP_W, 30, TIP, [(0.0, -22.0), (40.0, -24.0)], [(0.0, -30.0), (40.0, -30.0)]),
+            tip: slice(TIP_W, 30, TIP, [(0.0, -22.0), (130.0, -24.0)], [(0.0, -30.0), (130.0, -30.0)]),
             middle: slice(MID_W, 30, MIDDLE, [(0.0, -24.0), (100.0, -24.0)], [(0.0, -30.0), (100.0, -30.0)]),
             base: slice(BASE_W, 70, BASE, [(0.0, -24.0), (60.0, -30.0)], [(0.0, -30.0), (60.0, -66.0)]),
         }
@@ -455,6 +461,19 @@ mod tests {
         let (r, b) = load_art(t.path());
         assert!(r.is_some());
         assert!(b.is_none());
+    }
+
+    #[test]
+    fn tip_narrower_than_middle_rejects_the_branch_half() {
+        let t = tempfile::tempdir().unwrap();
+        write_fixture(t.path());
+        png(&t.path().join("branch/tip.png"), 30, 30);
+        let (r, b) = load_art(t.path());
+        assert!(r.is_some());
+        assert!(b.is_none());
+        // Equal widths are fine.
+        png(&t.path().join("branch/tip.png"), 40, 30);
+        assert!(load_art(t.path()).1.is_some());
     }
 
     #[test]

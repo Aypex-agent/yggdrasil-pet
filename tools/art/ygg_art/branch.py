@@ -76,6 +76,9 @@ def branch(src: str | Path, out_dir: str | Path, cuts: tuple[int, int], height: 
     tip_end, base_start = cuts
     if not (0 < tip_end < base_start < w):
         raise SeamError(f"cuts {cuts} must satisfy 0 < tip_end < base_start < {w}")
+    if tip_end < base_start - tip_end:
+        raise SeamError(f"tip ({tip_end} px) is narrower than the middle ({base_start - tip_end} px); "
+                        "the tip must be at least one middle tile wide: move the tip cut right or the base cut left (--force does not override this)")
     slices = {
         "tip": img.crop((0, 0, tip_end, h)),
         "middle": img.crop((tip_end, 0, base_start, h)),

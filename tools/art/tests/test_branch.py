@@ -31,26 +31,34 @@ def flat_colour(x):
 def test_branch_seam_check(tmp_path):
     ok = band(300, lambda x: 10, lambda x: 40, flat_colour)
     out = tmp_path / "ok"
-    rep = branch(save(tmp_path, ok), out, (60, 240), H)
+    rep = branch(save(tmp_path, ok), out, (110, 220), H)
     assert rep["seam_error"] <= 24 and (out / "seam_check.png").exists()
-    assert Image.open(out / "seam_check.png").size == (180 * 3, H)
+    assert Image.open(out / "seam_check.png").size == (110 * 3, H)
 
-    # Middle (x 60..240) whose first and last columns differ strongly in colour.
-    bad = band(300, lambda x: 10, lambda x: 40, lambda x: (20, 20, 20) if x < 150 else (200, 200, 200))
+    # Middle (x 110..220) whose first and last columns differ strongly in colour.
+    bad = band(300, lambda x: 10, lambda x: 40, lambda x: (20, 20, 20) if x < 165 else (200, 200, 200))
     with pytest.raises(SeamError):
-        branch(save(tmp_path, bad), tmp_path / "bad", (60, 240), H)
-    branch(save(tmp_path, bad), tmp_path / "forced", (60, 240), H, force=True)
+        branch(save(tmp_path, bad), tmp_path / "bad", (110, 220), H)
+    branch(save(tmp_path, bad), tmp_path / "forced", (110, 220), H, force=True)
     assert (tmp_path / "forced" / "branch.json").exists()
+
+
+def test_branch_rejects_short_tip_cut(tmp_path):
+    a = band(300, lambda x: 10, lambda x: 40, flat_colour)
+    for force in (False, True):
+        with pytest.raises(SeamError, match=r"tip \(60 px\) .* middle \(180 px\)"):
+            branch(save(tmp_path, a), tmp_path / "o", (60, 240), H, force=force)
+    assert not (tmp_path / "o" / "branch.json").exists()
 
 
 def test_branch_rejects_matching_columns_but_mismatched_line_ends(tmp_path):
     # Same colour at both edge columns, but the branch climbs 10 px across the middle.
-    a = band(300, lambda x: 10 + 10 * (x - 60) // 180 if 60 <= x < 240 else 10,
+    a = band(300, lambda x: 10 + 10 * (x - 110) // 110 if 110 <= x < 220 else 10,
              lambda x: 40, flat_colour)
     a[..., :3] = (30, 40, 70)
     with pytest.raises(SeamError, match="line ends"):
-        branch(save(tmp_path, a), tmp_path / "o", (60, 240), H)
-    branch(save(tmp_path, a), tmp_path / "f", (60, 240), H, force=True)
+        branch(save(tmp_path, a), tmp_path / "o", (110, 220), H)
+    branch(save(tmp_path, a), tmp_path / "f", (110, 220), H, force=True)
 
 
 def test_branch_lines(tmp_path):

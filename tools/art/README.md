@@ -29,6 +29,8 @@ Turns ComfyUI output into the art directory `yggd` loads (format:
   (slices, perch and centreline). Fails (without `--force`) if the middle's first
   and last columns differ by more than 24 mean RGB, or if its derived centreline
   or perch differ by more than 2 px between x=0 and x=width. Both are reported.
+  The tip cut must be at least one middle tile wide (`TIP_END >= BASE_START -
+  TIP_END`); this fails even with `--force`.
 - `pack --raven DIR --branch DIR --out assets/art`: writes `parts.json`,
   validates it the way `crates/yggd/src/art.rs` does, and copies the PNGs
   (always as RGBA).

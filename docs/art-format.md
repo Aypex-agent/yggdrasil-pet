@@ -40,6 +40,10 @@ right, with the feet at the origin and y up negative.
 - `tip`, `middle` and `base` are slices. Slice y is measured from the slice
   image's bottom edge, upward negative. Slices sit on the band's bottom, so the
   base may be taller than `height`.
+- The `tip` image must be at least as wide as the `middle` image. The layout
+  right-aligns the base, tiles whole middles leftward and ends the left in the
+  tip, so a tip always shows once a whole tile fits left of the base; a narrower
+  tip would pop in and out as the width changes.
 - `centreline` and `perch` are polylines in slice-local x: at least 2 points,
   x strictly increasing, first x <= 0 and last x >= the slice image width.
 
@@ -47,5 +51,5 @@ right, with the feet at the origin and y up negative.
 
 A failing check drops that half: wrong set of part names, duplicate `z`, a
 missing or unloadable file, a mask whose size differs from its part, a bad
-polyline, or `height` out of range. An unreadable `parts.json` or a `version`
+polyline, a `tip` image narrower than the `middle`, or `height` out of range. An unreadable `parts.json` or a `version`
 other than 1 drops both.

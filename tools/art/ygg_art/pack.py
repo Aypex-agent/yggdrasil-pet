@@ -87,13 +87,18 @@ def validate(root: str | Path) -> None:
         raise PackError("branch.height: expected a number")
     if not 1 <= h <= 96:
         raise PackError(f"branch.height {h} outside 1..=96")
+    widths: dict[str, int] = {}
     for s in ("tip", "middle", "base"):
         v = br.get(s)
         if not isinstance(v, dict):
             raise PackError(f"branch.{s}: missing")
         im = _png(root, v.get("file", ""))
+        widths[s] = im.width
         for line in ("centreline", "perch"):
             _polyline(v.get(line), f"branch.{s}.{line}", float(im.width))
+    if widths["tip"] < widths["middle"]:
+        raise PackError(f"branch.tip: tip ({widths['tip']} px) is narrower than the middle ({widths['middle']} px); "
+                        "the tip must be at least as wide")
 
 
 def _copy_rgba(src: Path, dst: Path) -> None:

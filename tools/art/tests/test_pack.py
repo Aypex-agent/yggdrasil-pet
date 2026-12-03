@@ -26,7 +26,7 @@ def inputs(tmp_path, mask_size=(8, 6)):
     (rv / "parts.json").write_text(json.dumps({"raven": {"parts": parts, "beak_tip": [29, -25]}}))
     br = tmp_path / "br"
     doc = {"height": 48}
-    for s, w in (("tip", 40), ("middle", 80), ("base", 50)):
+    for s, w in (("tip", 90), ("middle", 80), ("base", 50)):
         png(br / f"{s}.png", w, 48)
         doc[s] = {"file": f"{s}.png", "centreline": [[0, -20], [w, -22]], "perch": [[0, -40], [w, -41]]}
     (br / "branch.json").write_text(json.dumps(doc))
@@ -65,7 +65,7 @@ def test_pack_makes_alpha_less_input_rgba(tmp_path):
     (lambda d: d["branch"].update(height=97), "outside"),
     (lambda d: d["branch"]["tip"].update(perch=[[0, 1]]), "at least 2"),
     (lambda d: d["branch"]["tip"].update(perch=[[0, 1], [10, 1]]), "span"),
-    (lambda d: d["branch"]["tip"].update(perch=[[0, 1], [0, 1], [40, 1]]), "increasing"),
+    (lambda d: d["branch"]["tip"].update(perch=[[0, 1], [0, 1], [90, 1]]), "increasing"),
     (lambda d: d["raven"]["parts"][4].update(eye_mask="raven/tail.png"), "but the part"),
 ])
 def test_validate_rejects(tmp_path, edit, msg):
@@ -86,4 +86,14 @@ def test_validate_rejects(tmp_path, edit, msg):
 def test_pack_rejects_mask_size_mismatch(tmp_path):
     rv, br = inputs(tmp_path, mask_size=(3, 3))
     with pytest.raises(PackError, match="but the part"):
+        pack(rv, br, tmp_path / "art")
+
+
+def test_pack_rejects_tip_narrower_than_middle(tmp_path):
+    rv, br = inputs(tmp_path)
+    doc = json.loads((br / "branch.json").read_text())
+    png(br / "tip.png", 70, 48)
+    doc["tip"].update(centreline=[[0, -20], [70, -22]], perch=[[0, -40], [70, -41]])
+    (br / "branch.json").write_text(json.dumps(doc))
+    with pytest.raises(PackError, match=r"tip \(70 px\) .* middle \(80 px\)"):
         pack(rv, br, tmp_path / "art")
