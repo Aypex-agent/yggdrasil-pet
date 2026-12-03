@@ -202,4 +202,50 @@ mod tests {
             }
         }
     }
+
+    /// Profile: `cargo test --release -p yggd bench_frame_cost -- --ignored --nocapture`.
+    /// Mean microseconds per frame, split by part, on a 1910x96 offscreen band.
+    #[test]
+    #[ignore]
+    fn bench_frame_cost() {
+        use gtk4::cairo::{Context, Format, ImageSurface};
+        let pal = Palette::fallback_cybr();
+        let surface = ImageSurface::create(Format::ARgb32, 1910, 96).unwrap();
+        let cr = Context::new(&surface).unwrap();
+        const N: u32 = 600;
+        for (kind, w) in [EventKind::Idle, EventKind::Thinking, EventKind::MemoryRead, EventKind::ToolExec]
+            .into_iter()
+            .flat_map(|k| [(k, 900), (k, 1910)])
+        {
+            let mut st = state(kind, 0.0);
+            st.band.w = w;
+            let mut s = Scene::new(Rc::new(ProceduralRaven), Rc::new(ProceduralBranch));
+            let (mut upd, mut body, mut branch, mut ravens) = (0.0, 0.0, 0.0, 0.0);
+            for n in 0..N {
+                st.t = n as f64 * FRAME;
+                let t = Instant::now();
+                s.update(FRAME, &st);
+                upd += t.elapsed().as_secs_f64();
+                cr.set_operator(gtk4::cairo::Operator::Clear);
+                let _ = cr.paint();
+                cr.set_operator(gtk4::cairo::Operator::Over);
+                let t = Instant::now();
+                s.branch.paint_body(&cr, &pal);
+                body += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                s.branch.draw(&cr, &pal);
+                branch += t.elapsed().as_secs_f64();
+                let t = Instant::now();
+                for r in &s.ravens {
+                    r.draw(&cr, &pal);
+                }
+                ravens += t.elapsed().as_secs_f64();
+            }
+            let us = |x: f64| x / N as f64 * 1e6;
+            println!(
+                "{kind:?} w={w}: update {:.0} us, body blit {:.0} us, branch total {:.0} us (cyber {:.0}), ravens {:.0} us",
+                us(upd), us(body), us(branch), us(branch - body), us(ravens)
+            );
+        }
+    }
 }

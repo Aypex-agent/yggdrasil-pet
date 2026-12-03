@@ -48,7 +48,7 @@ pub fn flicker_on(t: f64) -> bool {
 
 /// The painted body and what it was painted for.
 struct BodyCache {
-    key: (f64, f64, f64, Palette),
+    key: (f64, f64, f64, Palette, (f64, f64)),
     surface: ImageSurface,
 }
 
@@ -135,12 +135,15 @@ impl Branch {
     }
 
     /// Paint the skin's body, or blit it if nothing it depends on changed.
-    fn paint_body(&self, cr: &Context, pal: &Palette) {
-        let key = (self.w, self.top, self.height, pal.clone());
+    pub(super) fn paint_body(&self, cr: &Context, pal: &Palette) {
+        let scale = cr.target().device_scale();
+        let key = (self.w, self.top, self.height, pal.clone(), scale);
         let mut cache = self.cache.borrow_mut();
         if cache.as_ref().is_none_or(|c| c.key != key) {
-            let size = (self.w.ceil() as i32, (self.top + self.height).ceil() as i32);
+            // Match the target's device scale so a scaled output stays crisp.
+            let size = ((self.w * scale.0).ceil() as i32, ((self.top + self.height) * scale.1).ceil() as i32);
             let painted = ImageSurface::create(Format::ARgb32, size.0, size.1).ok().and_then(|surface| {
+                surface.set_device_scale(scale.0, scale.1);
                 let bc = Context::new(&surface).ok()?;
                 self.skin.body(&bc, pal, self.w, self.top, self.height);
                 drop(bc);
@@ -365,6 +368,28 @@ mod tests {
         b.update(0.0, &scene_state(800, 96));
         b.draw(&cr, &other);
         assert_eq!(count.get(), 3, "a resized band paints again");
+    }
+
+    #[test]
+    fn body_cache_follows_the_device_scale() {
+        let count = Rc::new(Cell::new(0));
+        let mut b = Branch::new(Rc::new(CountingSkin(count.clone())));
+        b.update(0.0, &scene_state(900, 96));
+        let pal = Palette::fallback_cybr();
+        let surface = ImageSurface::create(Format::ARgb32, 1800, 192).unwrap();
+        surface.set_device_scale(2.0, 2.0);
+        let cr = Context::new(&surface).unwrap();
+        b.draw(&cr, &pal);
+        {
+            let cache = b.cache.borrow();
+            let c = &cache.as_ref().unwrap().surface;
+            assert_eq!((c.width(), c.height()), (1800, 192), "2x pixels for a 2x target");
+            assert_eq!(c.device_scale(), (2.0, 2.0));
+        }
+        let one = ImageSurface::create(Format::ARgb32, 900, 96).unwrap();
+        b.draw(&Context::new(&one).unwrap(), &pal);
+        assert_eq!(count.get(), 2, "a different scale paints again");
+        assert_eq!(b.cache.borrow().as_ref().unwrap().surface.width(), 900);
     }
 
     #[test]
