@@ -264,7 +264,7 @@ mod tests {
     /// set, the renders are also written there for a look.
     #[test]
     fn cyber_layer_follows_the_art_centreline() {
-        use crate::art::sprite_fixture::{MIDDLE, branch_art};
+        use crate::art::sprite_fixture::{BASE_W, MID_W, MIDDLE, TIP_W, branch_art};
         use gtk4::cairo::{Context, Format, ImageSurface};
         let pal = Palette::fallback_cybr();
         let bottom = 96.0;
@@ -306,8 +306,24 @@ mod tests {
                     diff(r, MIDDLE.0).max(diff(g, MIDDLE.1)).max(diff(b, MIDDLE.2)) > 30
                 })
             };
-            // Columns inside even vein steps (rails at +/-6) that lie wholly within one middle tile.
-            for x in [268, 280, 662, 672] {
+            // Columns inside even vein steps (rails at +/-6, flat from 128j + 12
+            // to 128j + 52) whose flat span lies wholly within one whole middle
+            // tile (a rail is straight between its vertices), 5..=45 into it,
+            // where the centreline is far from straight.
+            let tiles: Vec<f64> = sprite_branch::layout(f64::from(w), f64::from(TIP_W), f64::from(MID_W), f64::from(BASE_W))
+                .into_iter()
+                .filter(|p| p.0 == sprite_branch::SliceKind::Middle && p.2 == 0.0)
+                .map(|p| p.1)
+                .collect();
+            let cols: Vec<usize> = (0..w as usize)
+                .filter(|&x| (14..=50).contains(&(x % 128)))
+                .filter(|&x| {
+                    let flat = ((x / 128 * 128 + 12) as f64, (x / 128 * 128 + 52) as f64);
+                    tiles.iter().any(|&t| t <= flat.0 && flat.1 <= t + f64::from(MID_W) && (5.0..=45.0).contains(&(x as f64 - t)))
+                })
+                .collect();
+            assert!(cols.len() >= 20, "w={w}: only {} columns to check", cols.len());
+            for x in cols {
                 let cy = skin::y_at(&centre, x as f64);
                 assert!((cy - straight).abs() > 8.0, "w={w} x={x}: centreline too close to straight to tell");
                 for off in [-6.0, 6.0] {

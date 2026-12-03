@@ -17,29 +17,48 @@ pub enum SliceKind {
 
 /// How a branch `w` wide is cut from the slices, left to right: each piece is
 /// (slice, band x, source x within the slice, width). Pieces touch and never
-/// overlap. Below tip + base width the tip is cropped first, then the base
-/// from its left. `w <= 0` gives no pieces.
+/// overlap, and every join is one the art was drawn for: the base is
+/// right-aligned at `w - base_w`; whole middle tiles are laid leftward from the
+/// base's left edge, so a tile's last column always meets the next tile's or
+/// the base's first; what remains at the left is the tip, cropped from its left
+/// (`src_x = tip_w - shown`), so its last column meets a tile's first.
+///
+/// When the space left of the base is smaller than one middle tile, or what
+/// remains after the whole tiles is wider than the tip, the leftmost middle
+/// tile is cropped from its left instead and the tip is not drawn. Below
+/// `base_w`, the base is cropped from its left. `w <= 0` gives no pieces.
 pub fn layout(w: f64, tip_w: f64, mid_w: f64, base_w: f64) -> Vec<(SliceKind, f64, f64, f64)> {
     let mut out = Vec::new();
     if w.is_nan() || w <= 0.0 {
         return out;
     }
     let base_shown = base_w.min(w).max(0.0);
-    let base_x = w - base_shown;
-    let tip_shown = tip_w.min(base_x).max(0.0);
-    if tip_shown > 0.0 {
-        out.push((SliceKind::Tip, 0.0, 0.0, tip_shown));
-    }
-    if mid_w > 0.0 {
-        let mut x = tip_shown;
-        while x < base_x {
-            let width = mid_w.min(base_x - x);
-            out.push((SliceKind::Middle, x, 0.0, width));
-            x += width;
+    let left = w - base_shown;
+    if left > 0.0 {
+        if mid_w > 0.0 {
+            let whole = (left / mid_w).floor();
+            let rest = left - whole * mid_w;
+            let mut x = 0.0;
+            if rest > 0.0 {
+                let tip_fits = whole >= 1.0 && rest <= tip_w;
+                let (kind, full) = if tip_fits { (SliceKind::Tip, tip_w) } else { (SliceKind::Middle, mid_w) };
+                out.push((kind, 0.0, full - rest, rest));
+                x = rest;
+            }
+            for _ in 0..whole as usize {
+                out.push((SliceKind::Middle, x, 0.0, mid_w));
+                x += mid_w;
+            }
+        } else {
+            // No tile to lay: the tip alone, right-aligned against the base.
+            let shown = tip_w.min(left).max(0.0);
+            if shown > 0.0 {
+                out.push((SliceKind::Tip, left - shown, tip_w - shown, shown));
+            }
         }
     }
     if base_shown > 0.0 {
-        out.push((SliceKind::Base, base_x, base_w - base_shown, base_shown));
+        out.push((SliceKind::Base, left, base_w - base_shown, base_shown));
     }
     out
 }
@@ -177,25 +196,96 @@ mod tests {
 
     #[test]
     fn wide_layout_is_tip_tiles_base() {
+        // 400 - 60 = 340 left of the base: three whole tiles and a whole tip.
         let p = layout(400.0, FIX.0, FIX.1, FIX.2);
-        let kinds: Vec<_> = p.iter().map(|q| q.0).collect();
         use SliceKind::*;
-        assert_eq!(kinds, [Tip, Middle, Middle, Middle, Base]);
-        assert_eq!(p[0], (Tip, 0.0, 0.0, FIX.0));
-        assert_eq!(p[1].1, FIX.0);
-        // The last tile is cropped, the base is right-aligned and whole.
-        assert_eq!(p[3].3, 400.0 - FIX.2 - FIX.0 - 2.0 * FIX.1);
-        assert_eq!(p[4], (Base, 400.0 - FIX.2, 0.0, FIX.2));
+        assert_eq!(
+            p,
+            vec![
+                (Tip, 0.0, 0.0, FIX.0),
+                (Middle, FIX.0, 0.0, FIX.1),
+                (Middle, FIX.0 + FIX.1, 0.0, FIX.1),
+                (Middle, FIX.0 + 2.0 * FIX.1, 0.0, FIX.1),
+                (Base, 400.0 - FIX.2, 0.0, FIX.2),
+            ]
+        );
+    }
+
+    /// Every join between pieces is one the art was drawn for: the tip's last
+    /// column meets a middle's first, a middle's last meets the next middle's
+    /// first or the base's first. Only the leftmost piece and (below base_w)
+    /// the base are cropped, both from their left.
+    fn assert_native_joins(w: f64, (tip_w, mid_w, base_w): (f64, f64, f64)) {
+        use SliceKind::*;
+        let p = layout(w, tip_w, mid_w, base_w);
+        for (i, &(kind, _, src_x, width)) in p.iter().enumerate() {
+            let full = match kind {
+                Tip => tip_w,
+                Middle => mid_w,
+                Base => base_w,
+            };
+            // Everything ends at its slice's last column: crops are from the left.
+            assert_eq!(src_x + width, full, "w={w}: {kind:?} piece {i} not cropped from its left: {p:?}");
+            if i > 0 {
+                assert_eq!(src_x, 0.0, "w={w}: {kind:?} piece {i} is cropped but not leftmost: {p:?}");
+            }
+            if kind == Tip {
+                assert_eq!(i, 0, "w={w}: the tip is leftmost");
+            }
+        }
+        for pair in p.windows(2) {
+            let (a, b) = (pair[0].0, pair[1].0);
+            assert!(
+                matches!((a, b), (Tip, Middle) | (Middle, Middle) | (Middle, Base)),
+                "w={w}: {a:?} -> {b:?} is not a native join: {p:?}"
+            );
+        }
     }
 
     #[test]
-    fn narrow_crops_tip_then_base() {
-        let p = layout(FIX.2 + 5.0, FIX.0, FIX.1, FIX.2);
-        assert_eq!(p.len(), 2);
-        assert_eq!(p[0], (SliceKind::Tip, 0.0, 0.0, 5.0));
-        assert_eq!(p[1], (SliceKind::Base, 5.0, 0.0, FIX.2));
-        let p = layout(FIX.2 - 10.0, FIX.0, FIX.1, FIX.2);
-        assert_eq!(p, vec![(SliceKind::Base, 0.0, 10.0, FIX.2 - 10.0)]);
+    fn every_join_is_native() {
+        let mut w = 1;
+        while w <= 4000 {
+            assert_native_joins(f64::from(w), FIX);
+            // A tip wider than a middle tile, too.
+            assert_native_joins(f64::from(w), (130.0, FIX.1, FIX.2));
+            w += 1;
+        }
+        for wf in [0.5, 130.25, 949.75] {
+            assert_native_joins(wf, FIX);
+        }
+    }
+
+    #[test]
+    fn tip_is_cropped_from_its_left() {
+        use SliceKind::*;
+        // 60 + 3 * 100 + 25: the tip shows its right 25 px.
+        let p = layout(385.0, FIX.0, FIX.1, FIX.2);
+        assert_eq!(p[0], (Tip, 0.0, FIX.0 - 25.0, 25.0));
+        assert_eq!(p[1], (Middle, 25.0, 0.0, FIX.1));
+        // Exactly whole tiles: no tip.
+        let p = layout(360.0, FIX.0, FIX.1, FIX.2);
+        assert_eq!(p[0], (Middle, 0.0, 0.0, FIX.1));
+        assert!(p.iter().all(|q| q.0 != Tip));
+    }
+
+    #[test]
+    fn short_of_one_tile_the_middle_is_cropped_and_no_tip() {
+        use SliceKind::*;
+        // 5 px left of the base: the right 5 px of a middle tile.
+        assert_eq!(layout(FIX.2 + 5.0, FIX.0, FIX.1, FIX.2), vec![(Middle, 0.0, FIX.1 - 5.0, 5.0), (Base, 5.0, 0.0, FIX.2)]);
+        // Below the base's width, the base is cropped from its left.
+        assert_eq!(layout(FIX.2 - 10.0, FIX.0, FIX.1, FIX.2), vec![(Base, 0.0, 10.0, FIX.2 - 10.0)]);
+    }
+
+    #[test]
+    fn remainder_wider_than_the_tip_is_a_cropped_tile() {
+        use SliceKind::*;
+        // 60 + 3 * 100 + 70: 70 px do not fit the 40 px tip.
+        let p = layout(430.0, FIX.0, FIX.1, FIX.2);
+        assert_eq!(p[0], (Middle, 0.0, FIX.1 - 70.0, 70.0));
+        assert_eq!(p.len(), 5);
+        assert!(p.iter().all(|q| q.0 != Tip));
     }
 
     fn skin() -> SpriteBranch {
@@ -230,20 +320,33 @@ mod tests {
         let mut art = sprite_fixture::branch_art();
         art.middle.centreline = vec![(0.0, -60.0), (100.0, -30.0)];
         let s = SpriteBranch::new(art);
-        let line = s.centreline(950.0, 48.0, 48.0);
-        // Tiles start at x = 40 + 100k; local x 50 is mid-slope in every tile.
-        for k in 0..4 {
-            let y = crate::draw::skin::y_at(&line, 90.0 + 100.0 * f64::from(k));
-            assert!((y - (96.0 - 45.0)).abs() < 0.1, "tile {k}: y {y}");
+        for w in [900.0, 950.0] {
+            let line = s.centreline(w, 48.0, 48.0);
+            // Local x 50 is mid-slope in every whole tile.
+            let starts: Vec<f64> = s
+                .pieces(w)
+                .iter()
+                .filter(|p| p.0 == SliceKind::Middle && p.2 == 0.0)
+                .map(|p| p.1)
+                .collect();
+            assert_eq!(starts.len(), 8, "w={w}");
+            for x in starts {
+                let y = crate::draw::skin::y_at(&line, x + 50.0);
+                assert!((y - (96.0 - 45.0)).abs() < 0.1, "w={w}: tile at {x}: y {y}");
+            }
+            assert!(line.windows(2).all(|p| p[1].0 > p[0].0));
         }
-        assert!(line.windows(2).all(|p| p[1].0 > p[0].0));
     }
 
     #[test]
     fn centreline_sits_on_the_band_bottom() {
-        // Tip centreline starts 22 above its image bottom; band bottom = 96.
-        let line = skin().centreline(950.0, 48.0, 48.0);
+        // A whole tip: its centreline starts 22 above its image bottom; band bottom = 96.
+        let line = skin().centreline(900.0, 48.0, 48.0);
         assert_eq!(line[0], (0.0, 96.0 - 22.0));
+        // A tip cropped to its right 25 px starts mid-way along its line.
+        let line = skin().centreline(885.0, 48.0, 48.0);
+        let tip = &sprite_fixture::branch_art().tip.centreline;
+        assert_eq!(line[0], (0.0, 96.0 + crate::draw::skin::y_at(tip, 15.0)));
     }
 
     #[test]
