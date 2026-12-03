@@ -18,22 +18,27 @@ use ygg_core::session::CueKind;
 use crate::draw::raven::{Raven, RavenMode};
 use crate::perch::{ease_out, frame_due, gdk_monitor, overlay_window};
 
-/// Ravens are drawn at twice the perch scale.
-const SCALE: f64 = 2.0;
+/// The peeking raven is drawn at this multiple of the perch scale.
+const PEEK_SCALE: f64 = 3.0;
+/// The flyby raven grows from far to near along its arc, as if it swoops
+/// toward the screen and past it.
+const FLY_SCALE_FAR: f64 = 2.5;
+const FLY_SCALE_NEAR: f64 = 6.0;
 const SLIDE_IN: f64 = 0.3;
 const HOLD_END: f64 = 1.5;
 const PEEK_END: f64 = 1.8;
 const FLY_START: f64 = 2.8;
 const FLY_SECS: f64 = 1.2;
 const FLY_END: f64 = FLY_START + FLY_SECS;
-/// How far the raven's feet sit below the bottom edge: fully hidden, and
-/// holding with just the head up.
-const HIDDEN_DROP: f64 = 70.0;
-const SHOWN_DROP: f64 = 30.0;
+/// How far the raven's feet sit below the bottom edge, in raven units (times
+/// the scale for pixels): fully hidden, and holding with just the head up.
+const HIDDEN_DROP: f64 = 35.0;
+const SHOWN_DROP: f64 = 15.0;
 /// Head tilt at its widest, radians.
 const TILT: f64 = 0.14;
-/// Distance of the raven's feet from the side edge while peeking.
-const PEEK_INSET: f64 = 70.0;
+/// Distance of the raven's feet from the side edge while peeking, in raven
+/// units.
+const PEEK_INSET: f64 = 35.0;
 
 /// The flyby arc as (distance in from the side edge, height above the bottom
 /// edge), joined by straight segments: in from off-screen at the side, across
@@ -77,6 +82,13 @@ fn peek_pose(t: f64) -> Option<(f64, f64)> {
     }
 }
 
+/// The flyby raven's scale `t` seconds into the flyby: slow growth while far,
+/// fast as it nears.
+fn flyby_scale(t: f64) -> f64 {
+    let u = (t / FLY_SECS).clamp(0.0, 1.0);
+    FLY_SCALE_FAR + (FLY_SCALE_NEAR - FLY_SCALE_FAR) * u * u
+}
+
 /// Total running time of a cue.
 fn total_secs(kind: CueKind) -> f64 {
     match kind {
@@ -114,7 +126,7 @@ fn facing(corner: Corner) -> i8 {
     }
 }
 
-/// One raven to draw: mode, feet position, facing and head tilt.
+/// One raven to draw: mode, feet position, facing, head tilt and scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Frame {
     mode: RavenMode,
@@ -122,6 +134,7 @@ struct Frame {
     y: f64,
     face: i8,
     tilt: f64,
+    scale: f64,
 }
 
 /// Every raven to draw `t` seconds into a cue on a `w` x `h` monitor. The
@@ -130,16 +143,18 @@ fn summons_frame(t: f64, corner: Corner, kind: CueKind, w: f64, h: f64) -> Vec<F
     let mut out = Vec::new();
     if let Some((rise, tilt)) = peek_pose(t) {
         let x = match corner {
-            Corner::BottomLeft => PEEK_INSET,
-            Corner::BottomRight => w - PEEK_INSET,
+            Corner::BottomLeft => PEEK_INSET * PEEK_SCALE,
+            Corner::BottomRight => w - PEEK_INSET * PEEK_SCALE,
         };
-        let y = h + HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise;
-        out.push(Frame { mode: RavenMode::Peek, x, y, face: facing(corner), tilt });
+        let y = h + (HIDDEN_DROP + (SHOWN_DROP - HIDDEN_DROP) * rise) * PEEK_SCALE;
+        let face = facing(corner);
+        out.push(Frame { mode: RavenMode::Peek, x, y, face, tilt, scale: PEEK_SCALE });
     }
     if kind == CueKind::Summons && t >= FLY_START
         && let Some((x, y)) = flyby_raw(t - FLY_START, corner, w, h)
     {
-        out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0 });
+        let scale = flyby_scale(t - FLY_START);
+        out.push(Frame { mode: RavenMode::Flyby, x, y, face: facing(corner), tilt: 0.0, scale });
     }
     out
 }
@@ -156,7 +171,7 @@ fn paint(cr: &gtk::cairo::Context, pal: &Palette, kind: CueKind, corner: Corner,
         cr.save().ok();
         cr.translate(f.x, f.y);
         cr.rotate(f.tilt * f.face as f64);
-        cr.scale(SCALE, SCALE);
+        cr.scale(f.scale, f.scale);
         raven.draw_at(cr, pal, 1.0);
         cr.restore().ok();
     }
@@ -272,6 +287,37 @@ mod tests {
             assert!(y1 > H, "ends below the bottom edge");
             assert_eq!(flyby_raw(FLY_SECS + 0.1, corner, W, H), None);
             assert!(drawn_flyby(FLY_END + 0.1, corner).is_none());
+        }
+    }
+
+    #[test]
+    fn peek_is_drawn_larger_and_still_hides_below_the_edge() {
+        let c = Corner::BottomLeft;
+        let hidden = &summons_frame(0.0, c, CueKind::Peek, W, H)[0];
+        assert_eq!(hidden.scale, PEEK_SCALE);
+        // Offsets are in raven units, so they grow with the raven.
+        assert_eq!(hidden.y, H + HIDDEN_DROP * PEEK_SCALE);
+        assert_eq!(hidden.x, PEEK_INSET * PEEK_SCALE);
+        let holding = &summons_frame(1.0, c, CueKind::Peek, W, H)[0];
+        assert_eq!(holding.y, H + SHOWN_DROP * PEEK_SCALE);
+    }
+
+    #[test]
+    fn flyby_grows_as_it_approaches() {
+        for corner in [Corner::BottomLeft, Corner::BottomRight] {
+            let scales: Vec<f64> = (0..40)
+                .filter_map(|i| drawn_flyby(FLY_START + FLY_SECS * i as f64 / 40.0, corner))
+                .map(|f| f.scale)
+                .collect();
+            assert_eq!(scales.len(), 40);
+            assert!((scales[0] - FLY_SCALE_FAR).abs() < 1e-9);
+            assert!(*scales.last().unwrap() > FLY_SCALE_NEAR - 0.2);
+            assert!((flyby_scale(FLY_SECS) - FLY_SCALE_NEAR).abs() < 1e-9);
+            assert!(scales.windows(2).all(|w| w[1] >= w[0]), "never shrinks");
+            // Perspective: it grows faster as it gets closer.
+            let late = scales[39] - scales[19];
+            let mid = scales[19] - scales[0];
+            assert!(late > mid);
         }
     }
 

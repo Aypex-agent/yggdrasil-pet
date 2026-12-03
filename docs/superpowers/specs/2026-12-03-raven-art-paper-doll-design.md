@@ -64,7 +64,8 @@ The research behind this is in `docs/research/2026-12-03-comfyui-paper-doll.md`.
    Each piece also exports a **centreline polyline** (in `parts.json`). The procedural veins, runes, shimmer, pulses and sweep follow that polyline, so the cyber layer hugs the organic shape instead of a straight bar.
 8. **Runtime:** a `SpriteRaven` and a `SpriteBranch` implement the existing `SceneActor` trait. Each part is drawn with Cairo at its pivot, with the rotation and offset the procedural animation already computes. The masks are filled with the theme colours.
    - The procedural actors stay as the fallback if the art files are missing.
-   - The summons peek and flyby use the same parts at 2×.
+   - The summons peek and flyby use the same parts, at the summons scales (peek 3×; flyby growing 2.5× → 6× as it approaches, changed on 2026-12-03 because the user found 2× too easy to miss during a game and liked the perspective grow).
+9. **Peck (the user's idea, 2026-12-03):** now and then, the peeking raven pecks at the screen: the head jabs toward the viewer (a quick scale-up plus a small forward offset of the head part), maybe with a tiny tap flash where the beak lands. Paper-doll parts make this a head-pivot animation, with no new art. Decide in the plan whether it plays in every peek, in some peeks, or only in repeats.
 
 ## Review points with the user
 
