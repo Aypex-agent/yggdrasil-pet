@@ -120,3 +120,14 @@ def test_cli_palette(tmp_path, capsys):
     out = tmp_path / "pal.json"
     assert main(["palette", "--from", str(p), "--mask-key", "auto", "--n", "2", "--out", str(out)]) == 0
     assert len(json.loads(out.read_text())) == 4
+
+
+def test_push_away_holds_after_rounding():
+    # The palette stores integers, so the 120 rule must hold for the rounded colour.
+    from ygg_art.palette_from_art import _push_away
+    rng = np.random.default_rng(1)
+    accent = (0, 184, 204)
+    for _ in range(500):
+        c = np.clip(np.array(accent) + rng.normal(0, 60, 3), 0, 255)
+        out = tuple(int(round(v)) for v in _push_away(c, accent))
+        assert math.dist(out, accent) >= 120, (tuple(c), out)

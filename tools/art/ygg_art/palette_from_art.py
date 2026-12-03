@@ -74,17 +74,31 @@ def _kmeans(x: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray:
 
 
 def _push_away(c: np.ndarray, r: tuple[int, int, int]) -> np.ndarray:
-    """Move c away from r along the line between them until 120 apart (clipped to RGB)."""
+    """Move c away from r until 120 apart, checked on the rounded colour (what the palette stores).
+
+    Straight away from r is the nearest such colour. Where the RGB cube blocks
+    that (a centre beyond r toward a corner), the nearest result over a spread
+    of other directions is taken instead. Each channel moves monotonically, so
+    a 1-unit walk clipped at every step is the clipped straight line.
+    """
     r = np.array(r, dtype=np.float64)
     v = c - r
     if not v.any():
         v = np.array([1.0, 1.0, 1.0])
-    v = v / np.linalg.norm(v)
-    for _ in range(600):
-        if np.linalg.norm(c - r) >= MIN_RESERVED_DIST:
-            break
-        c = np.clip(c + v, 0, 255)
-    return c
+    n = 256
+    k = np.arange(n) + 0.5
+    phi = np.arccos(1 - 2 * k / n)
+    theta = np.pi * (1 + 5 ** 0.5) * k
+    dirs = np.stack([np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)], axis=1)
+    dirs = np.vstack([v / np.linalg.norm(v), dirs])
+    t = np.arange(600, dtype=np.float64)
+    pts = np.clip(c[None, None] + t[:, None, None] * dirs[None], 0, 255)   # (steps, dirs, 3)
+    ok = np.linalg.norm(np.round(pts) - r, axis=2) >= MIN_RESERVED_DIST
+    if ok[:, 0].any():
+        return pts[ok[:, 0].argmax(), 0]
+    first = np.where(ok.any(0), ok.argmax(0), -1)
+    cands = [pts[first[j], j] for j in range(len(dirs)) if first[j] >= 0]
+    return min(cands, key=lambda o: np.linalg.norm(o - c))
 
 
 def derive_palette(paths: list, n: int = 14, *, seed: int = SEED, notes: list | None = None) -> list[tuple[str, tuple[int, int, int]]]:
