@@ -124,3 +124,59 @@ fn emit_bad_event_or_flag_sends_nothing() {
     let mut buf = [0u8; 4096];
     assert!(sock.recv(&mut buf).is_err());
 }
+
+#[test]
+fn emit_non_utf8_arg_exits_zero() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (sock, path) = listener(dir.path());
+    sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ygg-emit"))
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .env("YGG_SOCKET", &path)
+        .output()
+        .unwrap();
+    assert_silent_ok(&out);
+    let mut buf = [0u8; 4096];
+    assert!(sock.recv(&mut buf).is_err());
+}
+
+#[test]
+fn emit_full_queue_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_rx, path) = listener(dir.path());
+    let tx = UnixDatagram::unbound().unwrap();
+    tx.set_nonblocking(true).unwrap();
+    let mut filled = false;
+    for _ in 0..1_000_000 {
+        match tx.send_to(&[0u8; 1024], &path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                filled = true;
+                break;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert!(filled, "queue never filled");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ygg-emit"))
+        .arg("idle")
+        .env("YGG_SOCKET", &path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if t.elapsed() > Duration::from_millis(500) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("ygg-emit blocked on a full queue");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success());
+}

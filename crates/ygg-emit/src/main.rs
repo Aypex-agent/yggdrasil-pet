@@ -53,7 +53,10 @@ fn manual_event(args: Vec<String>, ppid: u32) -> Option<Event> {
 
 fn build_event() -> Option<Event> {
     let ppid = std::os::unix::process::parent_id();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string().ok())
+        .collect::<Option<_>>()?;
     if args.first().map(String::as_str) == Some("--claude") {
         let mut buf = Vec::new();
         std::io::stdin().read_to_end(&mut buf).ok()?;
@@ -70,6 +73,8 @@ fn main() {
         return;
     };
     if let Ok(sock) = UnixDatagram::unbound() {
+        // A backlogged daemon must never stall a hook.
+        let _ = sock.set_nonblocking(true);
         let _ = sock.send_to(&bytes, path);
     }
 }
