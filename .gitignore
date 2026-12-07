@@ -1,2 +1,4 @@
 target/
 tools/art/build/
+.pytest_cache/
+.superpowers/
