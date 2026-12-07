@@ -51,7 +51,8 @@ whatever workspace you are viewing. A raven peeks up from a bottom corner (1.8 s
 flies across that corner (starting 2.8 s in, ending 4.0 s). If you have not
 focused the window, the summons repeats 90 s later, up to three in total; from
 the second one the peeking raven also pecks at the screen edge. Any new event
-from the session, or focusing its window, cancels the repeats. `waiting` plays
+from the session other than another `attention`, or focusing its window, cancels
+the repeats. `waiting` plays
 a single peek with no flyby and no repeat. Summons work for sessions with no
 terminal window too, as long as the agent sends the event.
 
@@ -66,8 +67,8 @@ terminal window too, as long as the agent sends the event.
   and Cairo, with their development files. The Rust crates `gtk4`,
   `gtk4-layer-shell` and `cairo-rs` link to them. Rendering is CPU-only
   (`GSK_RENDERER=cairo`), so no GPU context is used.
-- A Rust toolchain that supports edition 2024 (Rust 1.85 or newer), with
-  `cargo`.
+- A Rust toolchain that supports edition 2024 and the locked dependencies
+  (Rust 1.93 or newer, which `gtk4-layer-shell` 0.9.0 requires), with `cargo`.
 - `jq`, which `install.sh` uses to edit `~/.claude/settings.json`.
 - Optional, only to regenerate the art: Python 3.10+ with
   [uv](https://docs.astral.sh/uv/) for `tools/art`, and a ComfyUI install to
@@ -140,7 +141,7 @@ so a scratch `HOME=$(mktemp -d)` test has no side effects with these switches.
 | `offset_y` | `0` | Vertical nudge of the band, px (negative is up). |
 | `fps_active` | `60` | Frame rate while an agent is active. |
 | `fps_idle` | `30` | Frame rate while idle (hidden uses 0). |
-| `ease_ms` | `380` | Ease time toward a window's new position, matching Hyprland's default window animation (easeOutQuint, speed 3.79); 0 snaps. |
+| `ease_ms` | `380` | Ease time toward a window's new position, matching Omarchy's default window animation (easeOutQuint, speed 3.79); 0 snaps. |
 | `stale_thinking_s` | `180` | Seconds without an event before thinking or memory reading shows as idle. |
 | `stale_tool_s` | `600` | Seconds without an event before a running tool shows as idle. |
 | `art_dir` | unset | Directory with the paper-doll art (see Art); a leading `~/` is your home. Unset searches `$XDG_DATA_HOME/yggdrasil-pet/art`, then `~/.local/share/yggdrasil-pet/art`. |
@@ -159,8 +160,9 @@ is in [docs/art-format.md](docs/art-format.md) and the pipeline that generates
 it is in `tools/art/README.md`.
 
 `yggd` loads the art once at start-up. The raven and the branch fall back to the
-procedural look independently: if the art is missing, or either half is invalid,
-one line is logged (`yggd: art <dir>: <reason>; using procedural <raven|branch>`)
+procedural look independently: if there is no art directory (one line:
+`yggd: no art directory found; using procedural raven and branch`) or a half is
+invalid, one line is logged (`yggd: art <dir>: <reason>; using procedural <raven|branch>`)
 and that half is drawn procedurally. Deleting the art directory returns both to
 procedural.
 

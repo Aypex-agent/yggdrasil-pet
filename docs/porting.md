@@ -107,7 +107,7 @@ The perch scene has three actors drawn in this order: the branch, then Huginn, t
 |---|---|---|---|---|
 | `idle` (also `waiting`, and anything decayed) | Perch: breathing, idle head-tilt quirks, glow 0 | Perch, same | veins `vein_idle` α0.8; runes `vein_idle` α0.35 | none on the ravens |
 | `thinking` | Huginn **Pace**: walks ±70 px around home at 55 px/s with a 1.5 px step bob; glow 1 | Muninn **Watch**: settles home, faces Huginn; glow 0.5 | runes lit `huginn_active` α1 | Huginn flood red; Muninn half-flooded green |
-| `memory_read` | Muninn **Hop**: sways ±18 px, hops up to 6 px, faces Huginn; every 3–6 s a 1.4 s **Fly** up into the headroom with flapping wings; glow 1 | Huginn **Watch**, faces Muninn; glow 0.5 | runes lit `muninn_active` α1 | Muninn green, Huginn half red |
+| `memory_read` | Muninn **Hop**: sways ±18 px, hops up to 6 px, faces Huginn; after each 3–6 s of hopping a 1.4 s **Fly** up into the headroom with flapping wings; glow 1 | Huginn **Watch**, faces Muninn; glow 0.5 | runes lit `muninn_active` α1 | Muninn green, Huginn half red |
 | `tool_exec` | Huginn **Watch**; glow 0.5 | Muninn **Watch**; glow 0.5 | 3 cyan pulses travel left→right along the veins (`vein_active`); runes idle. **Both ravens face the lead pulse** (`raven.rs:236-238`) | `vein_active` cyan |
 | `complete` (3 s, then idle) | Perch, glow → 0 | Perch | one bright sweep runs along the branch in 0.8 s (`sweep`) | `sweep` |
 | `error` (3 s, then idle) | Perch; **ruffle**: vertical-stretch jitter for the first 0.6 s | Perch, ruffle | veins flicker 3× in 0.6 s: `error` yellow α0.8 on the beat, `vein_idle` α0.25 off the beat | `error` |
@@ -149,7 +149,7 @@ Quirk times and flight intervals are random but reproducible thanks to the fixed
 | Watch | settles x. Faces the other raven, or in `tool_exec` faces the lead pulse (`pulse_x(t, w) >= x` → +1) |
 | Pace | `x += dir·55·dt`. When `abs(x − home) > 70`, x is clamped to that edge and the direction flips. Facing = direction. y target `home − abs(sin(9·clock))·1.5` |
 | Hop | `x = home + 18·sin(1.3·clock)`; y target `home − abs(sin(7·clock))·6`; faces the other raven. Counts down `fly_in` (rolled uniform 3–6 s on entering Hop) and then enters Fly |
-| Fly | 1.4 s. `y = lerp(home_y, fly_min_y, sin(π·u))`, u = elapsed/1.4; no y smoothing. Without lanes, `fly_min_y = min(metrics.height + 1, home_y)`, so the head just reaches the band top. With a lane (6.4), `fly_min_y = max(32 − band_top_in_surface, −30)`. At the end it snaps to `home_y` and re-enters Hop, which re-rolls `fly_in`. A flight in progress is not interrupted while Hop is still wanted (`:269`) |
+| Fly | 1.4 s. `y = lerp(home_y, fly_min_y, sin(π·u))`, u = elapsed/1.4; no y smoothing. Without lanes, `fly_min_y = min(metrics.height + 1, home_y)`, so the head just reaches the band top. With a lane (section 6, flight lanes), `fly_min_y = min(max(32 − band_top_in_surface, −30), home_y)`. At the end it snaps to `home_y` and re-enters Hop, which re-rolls `fly_in`. A flight in progress is not interrupted while Hop is still wanted (`:269`) |
 | Flare | settles x; facing 0 (toward the viewer) |
 | Peek, Flyby | driven only by the summons (3.6) |
 
@@ -184,7 +184,7 @@ All effects follow the branch **centreline** polyline (4.3). `y_at(line, x)` int
 
 | element | spec | ref |
 |---|---|---|
-| vein rails | Two rails at centreline −6 and +6, stroke width 2. Every 64 px cell alternates between "apart" (±6) and "merged onto the centreline". The step is a 6 px diagonal at 52–58 px into each 64 px cell, so the pattern repeats every 128 px | `:30,167,171-187,224` |
+| vein rails | Two rails at centreline −6 and +6, stroke width 2. Every 64 px cell alternates between "apart" (±6) and "merged onto the centreline". The step is a 6 px diagonal at 52–58 px into each 64 px cell, so the pattern repeats every 128 px | `:30,167,171-187,223` |
 | vein nodes | Filled diamonds, radius 3 px, at x = 64, 128, … on both rails at centreline ±6. Same colour as the veins | `:113-122` |
 | runes | From x = 50, every 112 px while `x < w − 30`; glyph `n mod 4`; stroke 1.5, centred on the centreline. Glyph strokes, relative to (x, centre): 0 = stem (0,−6)→(0,6), (0,−2)→(5,−6), (0,2)→(5,−2); 1 = stem, (0,−6)→(5,−3)→(0,0), (0,0)→(5,6); 2 = stem, (0,−4)→(5,0)→(0,4); 3 = (−3,−6)→(3,0)→(−3,6) and (3,−6)→(−3,0)→(3,6). Never mirrored | `:31,124-135,190-203` |
 | pulses (`tool_exec`) | 3 pulses, 260 px/s. Position `pos_k = (t·260 + k·span/3) mod span − 60`, with span = w + 120. Each pulse strokes the vein path (width 2, `vein_active`) three times, clipped to x ∈ [pos ± 30] at α0.35, [± 18] at α0.7 and [± 7] at α1.0. The overlaps add up to a hot core with a soft falloff | `:28-29,39-42,241-254` |
@@ -240,7 +240,7 @@ Timeline of one cue (`summons_frame`, `:164-182`):
 | band top | the window's top edge + `offset_y` (default 0) | `geometry.rs:24-26` |
 
 - **Terminal padding:** the terminal itself gets top padding equal to `pad` (bottom 14), so no text is drawn under the band (`ghostty/ygg-ghostty:13`). The band must be exactly that padding: the band is the padding.
-- **Desktop surface:** the drawing surface runs from the monitor top down to the band bottom, so it also covers the bar for flights (6.4). A port without a bar only needs the band.
+- **Desktop surface:** the drawing surface runs from the monitor top down to the band bottom, so it also covers the bar for flights (section 6, flight lanes). A port without a bar only needs the band.
 
 ### 4.2 Raven placement and size
 
@@ -402,7 +402,7 @@ Manual sends:
 |---|---|---|
 | 1 | nothing | both perched facing each other, breathing on a 4 s cycle, glow 0 (art colours: red eyes, cyan accents); occasional 0.9 s head tilt every 6–14 s |
 | 2 | `thinking` | within one beat Huginn paces ±70 px at 55 px/s, red flood with halo; Muninn faces him half-lit green; runes red |
-| 3 | `memory_read` | Muninn sways and hops, green flood; a 1.4 s flapping flight up into the headroom every 3–6 s; Huginn watches half-lit; runes green |
+| 3 | `memory_read` | Muninn sways and hops, green flood; a 1.4 s flapping flight up into the headroom after each 3–6 s of hopping; Huginn watches half-lit; runes green |
 | 4 | `tool_exec` | 3 cyan pulses cross left→right at 260 px/s, restarting from the left edge; both ravens half-lit, turning to face the lead pulse |
 | 5 | `thinking`, then `tool_exec` within 0.3 s | Huginn finishes his beat (≤ 0.3 s), then changes mode; no snap |
 | 6 | `complete` | one 0.8 s sweep; glow fades; at 3 s the session is idle |
@@ -436,7 +436,7 @@ Where the docs disagree with the code, the code is what ships. Each item gives t
 9. **Source value.** `docs/protocol.md:16` gives `claude` as an example source. The code sends `claude-code` (`claude.rs:154`).
 10. **`detail`.** The design says it is "shown in debug mode". Nothing reads it.
 11. **Peek glow.** `glow_for(Peek)` = 0.5 (`raven.rs:63`), but the summons forces glow 1.0 through `pose_for_cue` (`raven.rs:149`) and never calls `update`. The drawn peek and flyby are at full glow.
-12. **Attention when unfocused.** `raven_mode_for_state(Attention, false)` gives Perch, but the perch only ever shows the focused window's session and sets `focused_on_attention = (state == Attention)` (`perch.rs:490`). In practice `attention` in the perch always means Flare.
+12. **Attention when unfocused.** `raven_mode_for_state(Attention, false)` gives Perch, but the perch only ever shows the focused window's session and sets `focused_on_attention = (state == Attention)` (`perch.rs:489`). In practice `attention` in the perch always means Flare.
 13. **`actor: ratatoskr`.** The protocol accepts it, but nothing draws it. As lead it matches neither raven, so both take the "other" mode (for example both Watch during thinking). The branch keeps the lead only in its repaint key.
 14. **Head tilt in the two skins.** The procedural skin rotates the whole raven by `head_tilt` (`procedural_raven.rs:54`); the sprite skin rotates only the head about its pivot. Port the sprite behaviour.
 15. **Unused theme colours.** The `*_idle` colours (`#5F0214`, `≈#043917`) and `raven_body`, `feather_edge`, `branch_body` and `bark` affect only the procedural fallback. With the art loaded, ravens at rest show the art's colours, and the branch body ignores the theme.
