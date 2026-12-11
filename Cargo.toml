@@ -6,7 +6,7 @@ members = ["crates/*"]
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
-repository = "https://github.com/Aypex-agent/yggdrasil-pet"
+repository = "https://github.com/sittingonagate/yggdrasil-pet"
 description = "Wayland overlay that animates Odin's ravens on the focused Omarchy agent terminal to show what a coding agent is doing"
 
 [workspace.dependencies]

@@ -256,7 +256,7 @@ The user was shown an idle Huginn eye of `#31030E`. That colour is not in colors
 - tmux, zellij or SSH break the parent-process walk, because the agent isn't a descendant of Ghostty. v1 shows these as unbound sessions: they trigger the summons only and never appear in a perch.
 - Multi-monitor: in principle the code follows the focused window to any monitor. Only one monitor exists to test on.
 - Whether unfocused Ghostty windows should show a dim, empty branch in their padding band. Not in v1.
-- Packaging: a local git repo now. Push to a private `Aypex-agent` repo only when the user asks.
+- Packaging: a local git repo now. Push to a private `sittingonagate` repo only when the user asks.
 
 
 ## Amendment 2026-12-03 (user decisions after the first build)
